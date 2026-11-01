@@ -1,0 +1,180 @@
+//! Materialise a cfn-ast tree into cfn-lint's dict_node/list_node/str_node.
+//!
+//! Calls the existing Python classes rather than `#[pyclass(extends=PyDict)]`,
+//! which does not compile under abi3 (pyo3 #1344).
+
+use cfn_ast::node::{AstNode, FunctionForm, Position, Span};
+use cfn_ast::parser;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+/// Cached handles to the Python classes the tree is built from.
+struct Nodes<'py> {
+    dict_node: Bound<'py, PyAny>,
+    list_node: Bound<'py, PyAny>,
+    str_node: Bound<'py, PyAny>,
+    mark: Bound<'py, PyAny>,
+}
+
+impl<'py> Nodes<'py> {
+    fn new(py: Python<'py>) -> PyResult<Self> {
+        let node = py.import("cfnlint.decode.node")?;
+        let mark = py.import("cfnlint.decode.mark")?;
+        Ok(Self {
+            dict_node: node.getattr("dict_node")?,
+            list_node: node.getattr("list_node")?,
+            str_node: node.getattr("str_node")?,
+            mark: mark.getattr("Mark")?,
+        })
+    }
+
+    /// Positions are 0-based on both sides (PyYAML marks and cfn-ast Position).
+    fn mark(&self, p: Position) -> PyResult<Bound<'py, PyAny>> {
+        self.mark.call1((p.line, p.column))
+    }
+
+    fn marks(&self, s: Span) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+        Ok((self.mark(s.start)?, self.mark(s.end)?))
+    }
+}
+
+fn materialize<'py>(
+    py: Python<'py>,
+    n: &Nodes<'py>,
+    node: &AstNode,
+) -> PyResult<Bound<'py, PyAny>> {
+    match node {
+        AstNode::Object(o) => {
+            let inner = PyDict::new(py);
+            for e in &o.entries {
+                let (ks, ke) = n.marks(e.key_span)?;
+                let key = n.str_node.call1((e.key.as_str(), ks, ke))?;
+                inner.set_item(key, materialize(py, n, &e.value)?)?;
+            }
+            let (s, e) = n.marks(o.span)?;
+            n.dict_node.call1((inner, s, e))
+        }
+        AstNode::Array(a) => {
+            let items = PyList::empty(py);
+            for v in &a.elements {
+                items.append(materialize(py, n, v)?)?;
+            }
+            let (s, e) = n.marks(a.span)?;
+            n.list_node.call1((items, s, e))
+        }
+        AstNode::String(sn) => {
+            let (s, e) = n.marks(sn.span)?;
+            n.str_node.call1((sn.value.as_str(), s, e))
+        }
+        // Numbers, bools and null carry no marks today -- matching, for now, so
+        // the differential test isolates real differences.
+        AstNode::Number(num) => {
+            if num.value.fract() == 0.0 && num.value.abs() < 9.007_199_254_740_992e15 {
+                Ok((num.value as i64).into_pyobject(py)?.into_any())
+            } else {
+                Ok(num.value.into_pyobject(py)?.into_any())
+            }
+        }
+        AstNode::Bool(b) => Ok(b
+            .value
+            .into_pyobject(py)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
+            .to_owned()
+            .into_any()),
+        AstNode::Null(_) => Ok(py.None().into_bound(py)),
+        AstNode::Function(f) => {
+            let inner = PyDict::new(py);
+            let (s, e) = n.marks(f.span)?;
+            match f.form {
+                // construct_yaml_map: str_node key, value constructed normally
+                FunctionForm::LongForm => {
+                    let (ks, ke) = n.marks(f.key_span.unwrap_or(f.span))?;
+                    let key = n.str_node.call1((f.name.as_str(), ks, ke))?;
+                    inner.set_item(key, materialize(py, n, &f.args)?)?;
+                }
+                // multi_constructor: plain str key, plain container args
+                FunctionForm::Shorthand => {
+                    let v = shorthand_args(py, n, &f.name, &f.args)?;
+                    inner.set_item(f.name.as_str(), v)?;
+                }
+            }
+            n.dict_node.call1((inner, s, e))
+        }
+    }
+}
+
+
+/// Shorthand args mirror multi_constructor: the container is plain, its
+/// children are fully constructed nodes.
+fn shorthand_args<'py>(
+    py: Python<'py>,
+    n: &Nodes<'py>,
+    name: &str,
+    args: &AstNode,
+) -> PyResult<Bound<'py, PyAny>> {
+    // construct_getatt: "a.b" -> list_node(["a", "b"])
+    if name == "Fn::GetAtt" {
+        if let AstNode::String(sn) = args {
+            let items = PyList::empty(py);
+            for part in sn.value.splitn(2, '.') {
+                items.append(part)?;
+            }
+            let (vs, ve) = n.marks(sn.span)?;
+            return n.list_node.call1((items, vs, ve));
+        }
+    }
+    match args {
+        // construct_scalar -> plain str
+        AstNode::String(sn) => Ok(sn.value.as_str().into_pyobject(py)?.into_any()),
+        // construct_sequence(deep=True) -> plain list
+        AstNode::Array(a) => {
+            let items = PyList::empty(py);
+            for v in &a.elements {
+                items.append(materialize(py, n, v)?)?;
+            }
+            Ok(items.into_any())
+        }
+        // construct_mapping(deep=True) -> plain dict
+        AstNode::Object(o) => {
+            let d = PyDict::new(py);
+            for en in &o.entries {
+                let (ks, ke) = n.marks(en.key_span)?;
+                let key = n.str_node.call1((en.key.as_str(), ks, ke))?;
+                d.set_item(key, materialize(py, n, &en.value)?)?;
+            }
+            Ok(d.into_any())
+        }
+        other => materialize(py, n, other),
+    }
+}
+
+/// Parse and materialise. `is_json` picks the parser; None auto-detects.
+#[pyfunction]
+#[pyo3(signature = (source, is_json=None))]
+fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyAny>> {
+    let parsed = match is_json {
+        Some(true) => parser::parse_json(source),
+        Some(false) => parser::parse_yaml(source),
+        None => parser::parse(source),
+    };
+    let nodes = Nodes::new(py)?;
+
+    let ast = match parsed {
+        Ok(ast) => ast,
+        // cfn_yaml.load returns dict_node({}) for an empty or comments-only file
+        Err(parser::ParseError::EmptyDocument) => {
+            let (s, e) = nodes.marks(Span::default())?;
+            let empty = nodes.dict_node.call1((PyDict::new(py), s, e))?;
+            return Ok(empty.unbind());
+        }
+        Err(e) => return Err(PyValueError::new_err(format!("{e}"))),
+    };
+    Ok(materialize(py, &nodes, &ast)?.unbind())
+}
+
+#[pymodule]
+fn cfn_decode_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(parse, m)?)?;
+    Ok(())
+}
