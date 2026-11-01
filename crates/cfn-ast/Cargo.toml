@@ -1,0 +1,12 @@
+[package]
+name = "cfn-ast"
+version = "0.1.0"
+edition = "2021"
+license = "MIT-0"
+
+[dependencies]
+arraydeque = "0.5"
+indexmap = "2"
+json-spanned-value = "0.2"
+serde_json = "1"
+thiserror = "2"
