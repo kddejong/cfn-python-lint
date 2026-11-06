@@ -160,6 +160,99 @@ fn tseitin(expr: &Expr, clauses: &mut Vec<Vec<(usize, bool)>>, num_vars: &mut us
     }
 }
 
+/// A DIMACS literal of 0, which names no variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZeroLiteral;
+
+impl std::fmt::Display for ZeroLiteral {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("0 is not a valid literal")
+    }
+}
+
+impl std::error::Error for ZeroLiteral {}
+
+/// A DIMACS CNF formula decided under per-query assumptions that never modify it.
+#[derive(Debug, Clone, Default)]
+pub struct Solver {
+    clauses: Vec<Vec<(usize, bool)>>,
+    // DIMACS variables are remapped densely so a large literal cannot size the assignment.
+    vars: HashMap<u64, usize>,
+    max_var: u64,
+}
+
+impl Solver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build a formula from DIMACS clauses: signed, 1-based, negative is negated.
+    pub fn from_clauses<I, C>(clauses: I) -> Result<Self, ZeroLiteral>
+    where
+        I: IntoIterator<Item = C>,
+        C: AsRef<[i64]>,
+    {
+        let mut solver = Self::new();
+        for clause in clauses {
+            solver.add_clause(clause.as_ref())?;
+        }
+        Ok(solver)
+    }
+
+    /// Add a DIMACS clause. An empty clause makes the formula unsatisfiable.
+    pub fn add_clause(&mut self, clause: &[i64]) -> Result<(), ZeroLiteral> {
+        if clause.contains(&0) {
+            return Err(ZeroLiteral);
+        }
+        let mut literals: Vec<(usize, bool)> = clause
+            .iter()
+            .map(|&lit| (self.var_index(lit.unsigned_abs()), lit > 0))
+            .collect();
+        literals.sort_unstable();
+        literals.dedup();
+        self.clauses.push(literals);
+        Ok(())
+    }
+
+    pub fn num_clauses(&self) -> usize {
+        self.clauses.len()
+    }
+
+    /// The largest variable number used by any clause, as in a DIMACS header.
+    pub fn num_vars(&self) -> u64 {
+        self.max_var
+    }
+
+    /// Decide the formula with each assumption held as a unit clause for this query only.
+    pub fn is_satisfiable(&self, assumptions: &[i64]) -> Result<bool, ZeroLiteral> {
+        if assumptions.contains(&0) {
+            return Err(ZeroLiteral);
+        }
+        let mut assignment: Vec<Option<bool>> = vec![None; self.vars.len()];
+        // Variables absent from the formula only matter if assumed both ways.
+        let mut unbound: HashMap<u64, Option<bool>> = HashMap::new();
+        for &lit in assumptions {
+            let var = lit.unsigned_abs();
+            let value = lit > 0;
+            let slot = match self.vars.get(&var) {
+                Some(&idx) => &mut assignment[idx],
+                None => unbound.entry(var).or_default(),
+            };
+            match *slot {
+                Some(current) if current != value => return Ok(false),
+                _ => *slot = Some(value),
+            }
+        }
+        Ok(dpll_from(&self.clauses, assignment))
+    }
+
+    fn var_index(&mut self, var: u64) -> usize {
+        self.max_var = self.max_var.max(var);
+        let next = self.vars.len();
+        *self.vars.entry(var).or_insert(next)
+    }
+}
+
 fn fresh(num_vars: &mut usize) -> usize {
     let v = *num_vars;
     *num_vars += 1;
@@ -174,7 +267,11 @@ const DPLL_DECISION_BUDGET: usize = 100_000;
 
 /// DPLL SAT solver.
 fn dpll(clauses: &[Vec<(usize, bool)>], num_vars: usize) -> bool {
-    let mut assignment: Vec<Option<bool>> = vec![None; num_vars];
+    dpll_from(clauses, vec![None; num_vars])
+}
+
+/// DPLL starting from a partial assignment.
+fn dpll_from(clauses: &[Vec<(usize, bool)>], mut assignment: Vec<Option<bool>>) -> bool {
     let mut budget = DPLL_DECISION_BUDGET;
     dpll_inner(clauses, &mut assignment, &mut budget)
 }
@@ -452,6 +549,110 @@ mod tests {
             sat,
             "budget exhaustion should conservatively report satisfiable"
         );
+    }
+
+    #[test]
+    fn test_solver_empty_formula_is_satisfiable() {
+        let solver = Solver::new();
+        assert!(solver.is_satisfiable(&[]).unwrap());
+        assert_eq!(solver.num_clauses(), 0);
+        assert_eq!(solver.num_vars(), 0);
+    }
+
+    #[test]
+    fn test_solver_empty_clause_is_unsatisfiable() {
+        let solver = Solver::from_clauses([vec![1, 2], vec![]]).unwrap();
+        assert!(!solver.is_satisfiable(&[]).unwrap());
+        assert_eq!(solver.num_clauses(), 2);
+    }
+
+    #[test]
+    fn test_solver_rejects_zero_literal() {
+        assert_eq!(Solver::from_clauses([vec![1, 0]]).unwrap_err(), ZeroLiteral);
+        let mut solver = Solver::from_clauses([vec![1]]).unwrap();
+        assert_eq!(solver.add_clause(&[2, 0, 3]), Err(ZeroLiteral));
+        assert_eq!(solver.num_clauses(), 1);
+        assert_eq!(solver.num_vars(), 1);
+        assert_eq!(solver.is_satisfiable(&[0]), Err(ZeroLiteral));
+    }
+
+    #[test]
+    fn test_solver_dimacs_signs() {
+        // (1 | 2) & ~1
+        let solver = Solver::from_clauses([vec![1, 2], vec![-1]]).unwrap();
+        assert!(solver.is_satisfiable(&[]).unwrap());
+        assert!(solver.is_satisfiable(&[2]).unwrap());
+        assert!(!solver.is_satisfiable(&[-2]).unwrap());
+        assert!(!solver.is_satisfiable(&[1]).unwrap());
+    }
+
+    #[test]
+    fn test_solver_assumptions_do_not_persist() {
+        // 1 xor 2
+        let solver = Solver::from_clauses([vec![1, 2], vec![-1, -2]]).unwrap();
+        assert!(solver.is_satisfiable(&[]).unwrap());
+        assert!(!solver.is_satisfiable(&[1, 2]).unwrap());
+        assert!(solver.is_satisfiable(&[1]).unwrap());
+        assert!(solver.is_satisfiable(&[-1]).unwrap());
+        assert!(!solver.is_satisfiable(&[-1, -2]).unwrap());
+        assert!(solver.is_satisfiable(&[]).unwrap());
+        assert_eq!(solver.num_clauses(), 2);
+    }
+
+    #[test]
+    fn test_solver_contradictory_assumptions() {
+        let solver = Solver::from_clauses([vec![1, 3]]).unwrap();
+        assert!(!solver.is_satisfiable(&[3, -3]).unwrap());
+        assert!(!solver.is_satisfiable(&[-9, 9]).unwrap());
+        assert!(solver.is_satisfiable(&[9, 9, -1]).unwrap());
+        assert!(Solver::new().is_satisfiable(&[5]).unwrap());
+        assert!(!Solver::new().is_satisfiable(&[5, -5]).unwrap());
+    }
+
+    #[test]
+    fn test_solver_add_clause_after_queries() {
+        let mut solver = Solver::from_clauses([vec![1, 2]]).unwrap();
+        assert!(solver.is_satisfiable(&[-1]).unwrap());
+        solver.add_clause(&[-2]).unwrap();
+        assert!(!solver.is_satisfiable(&[-1]).unwrap());
+        assert!(solver.is_satisfiable(&[]).unwrap());
+    }
+
+    #[test]
+    fn test_solver_sparse_and_duplicate_literals() {
+        let solver =
+            Solver::from_clauses([vec![i64::MAX, i64::MAX], vec![-i64::MAX], vec![7, -7]]).unwrap();
+        assert_eq!(solver.num_vars(), i64::MAX as u64);
+        assert!(!solver.is_satisfiable(&[]).unwrap());
+    }
+
+    #[test]
+    fn test_solver_matches_cnf_formula() {
+        let clauses: Vec<Vec<i64>> = vec![vec![1, -2, 3], vec![-1, 2], vec![-3, -2], vec![2, 3]];
+        let solver = Solver::from_clauses(&clauses).unwrap();
+        for a in [-1i64, 1] {
+            for b in [-2i64, 2] {
+                for c in [-3i64, 3] {
+                    let mut cnf = CnfFormula::new();
+                    for v in 1..=3 {
+                        cnf.get_or_create_var(&v.to_string());
+                    }
+                    for clause in clauses.iter().chain([vec![a], vec![b], vec![c]].iter()) {
+                        cnf.add_clause(
+                            clause
+                                .iter()
+                                .map(|&l| ((l.unsigned_abs() - 1) as usize, l > 0))
+                                .collect(),
+                        );
+                    }
+                    assert_eq!(
+                        solver.is_satisfiable(&[a, b, c]).unwrap(),
+                        cnf.is_satisfiable(),
+                        "assumptions {a} {b} {c}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
