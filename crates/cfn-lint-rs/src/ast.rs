@@ -1,6 +1,6 @@
 //! Ast: expose the parsed tree to Python alongside the dict materialisation.
 
-use crate::decode::{materialize, Nodes};
+use crate::decode::{materialize, number_to_python, Nodes};
 use cfn_ast::node::{AstNode, FunctionForm, Span};
 use cfn_ast::parser;
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
@@ -161,13 +161,12 @@ impl PyAstNode {
         }
     }
 
-    /// The scalar value. A number is always a float here: the tree stores f64,
-    /// and narrowing to int is the dict path's choice, not the parser's.
+    /// The scalar value. An integer is exact, however many digits it has.
     #[getter]
     fn value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self.node()? {
             AstNode::String(s) => Ok(s.value.clone().into_pyobject(py)?.into_any().unbind()),
-            AstNode::Number(n) => Ok(n.value.into_pyobject(py)?.into_any().unbind()),
+            AstNode::Number(n) => Ok(number_to_python(py, n)?.unbind()),
             AstNode::Bool(b) => Ok(b
                 .value
                 .into_pyobject(py)
@@ -180,6 +179,16 @@ impl PyAstNode {
                 kind_of(other)
             ))),
         }
+    }
+
+    /// Whether the source wrote an integer rather than a float. None when the
+    /// node is not a number.
+    #[getter]
+    fn is_integer(&self) -> PyResult<Option<bool>> {
+        Ok(match self.node()? {
+            AstNode::Number(n) => Some(n.int_repr.is_some()),
+            _ => None,
+        })
     }
 
     /// Intrinsic name for a function node, else None.

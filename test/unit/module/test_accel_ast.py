@@ -67,9 +67,11 @@ def test_function_form_is_preserved():
 def test_scalars():
     root = parse_ast("s: text\nn: 2\nf: 1.0\nb: true\nz: null\n", False)
     assert root.get("s").value == "text"
-    # a number is the stored f64; narrowing to int is the dict path's choice
+    # the parser records which was written, so both are exact
     assert root.get("f").value == 1.0
-    assert isinstance(root.get("n").value, float)
+    assert root.get("f").is_integer is False
+    assert isinstance(root.get("n").value, int)
+    assert root.get("n").is_integer is True
     assert root.get("b").value is True
     assert root.get("z").value is None
     with pytest.raises(TypeError):
@@ -97,3 +99,13 @@ def test_json_parses_too():
     root = parse_ast('{"A": {"B": [1, 2]}}', True)
     assert root.get("A").get("B").kind == "array"
     assert len(root.get("A").get("B")) == 2
+
+
+def test_large_integers_are_exact():
+    """f64 cannot hold these, so the digits are what the parser keeps"""
+    root = parse_ast(
+        "big: 123456789012345678901234567890\nhex: 0x10\noct: 010\n", False
+    )
+    assert root.get("big").value == 123456789012345678901234567890
+    assert root.get("hex").value == 16
+    assert root.get("oct").value == 8
