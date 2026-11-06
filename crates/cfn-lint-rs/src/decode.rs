@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 /// Cached handles to the Python classes the tree is built from.
-struct Nodes<'py> {
+pub(crate) struct Nodes<'py> {
     dict_node: Bound<'py, PyAny>,
     yaml_alias: Bound<'py, PyAny>,
     list_node: Bound<'py, PyAny>,
@@ -19,7 +19,7 @@ struct Nodes<'py> {
 }
 
 impl<'py> Nodes<'py> {
-    fn new(py: Python<'py>) -> PyResult<Self> {
+    pub(crate) fn new(py: Python<'py>) -> PyResult<Self> {
         let node = py.import("cfnlint.decode.node")?;
         let mark = py.import("cfnlint.decode.mark")?;
         Ok(Self {
@@ -41,7 +41,7 @@ impl<'py> Nodes<'py> {
     }
 }
 
-fn materialize<'py>(
+pub(crate) fn materialize<'py>(
     py: Python<'py>,
     n: &Nodes<'py>,
     node: &AstNode,
