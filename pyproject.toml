@@ -1,8 +1,26 @@
 [build-system]
 requires = [
   "setuptools >= 80.10.2",
+  "setuptools-rust >= 1.11",
 ]
 build-backend = "setuptools.build_meta"
+
+# The native extension is OPTIONAL. optional = true means a source install on
+# a machine with no Rust toolchain skips it and still produces a working
+# cfn-lint; cfnlint.accel then reports the pure-Python path. Making it
+# mandatory would break every source install, which is the failure mode we are
+# trying to remove, not add.
+# Tag the wheel abi3 for the same floor, so one wheel per platform serves
+# every supported Python instead of one wheel per version.
+[tool.distutils.bdist_wheel]
+py-limited-api = "cp311"
+
+[[tool.setuptools-rust.ext-modules]]
+target = "cfnlint._cfn_lint_rs"
+path = "crates/cfn-lint-rs/Cargo.toml"
+binding = "PyO3"
+py-limited-api = true
+optional = true
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -206,3 +224,22 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = "json.*"
 ignore_missing_imports = true
+
+# A plain `python -m build` on Linux produces a linux_x86_64 wheel, which PyPI
+# rejects; cibuildwheel runs the build in a manylinux container and repairs it
+# with auditwheel. abi3 means ONE build per platform serves every supported
+# Python, so only cp311 is built.
+[tool.cibuildwheel]
+build = "cp311-*"
+skip = "*_i686 *-musllinux_i686 pp*"
+build-frontend = "build"
+# every wheel must actually contain the extension, and must report it active
+test-command = [
+  "python -c \"from cfnlint import accel; assert accel.is_available(), accel.build_info(); print(accel.build_info())\"",
+  "cfn-lint --version",
+]
+
+[tool.cibuildwheel.linux]
+# the manylinux image has no Rust
+before-all = "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
+environment = { PATH = "$HOME/.cargo/bin:$PATH" }
