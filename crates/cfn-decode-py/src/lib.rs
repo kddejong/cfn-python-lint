@@ -173,8 +173,35 @@ fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyA
     Ok(materialize(py, &nodes, &ast)?.unbind())
 }
 
+/// Parse only, discarding the tree. Isolates parse cost from the cost of
+/// materializing Python objects.
+#[pyfunction]
+#[pyo3(signature = (source, is_json=None))]
+fn parse_only(source: &str, is_json: Option<bool>) -> PyResult<usize> {
+    let parsed = match is_json {
+        Some(true) => parser::parse_json(source),
+        Some(false) => parser::parse_yaml(source),
+        None => parser::parse(source),
+    };
+    match parsed {
+        Ok(ast) => Ok(count(&ast)),
+        Err(parser::ParseError::EmptyDocument) => Ok(0),
+        Err(e) => Err(PyValueError::new_err(format!("{e}"))),
+    }
+}
+
+fn count(n: &AstNode) -> usize {
+    match n {
+        AstNode::Object(o) => 1 + o.entries.iter().map(|e| 1 + count(&e.value)).sum::<usize>(),
+        AstNode::Array(a) => 1 + a.elements.iter().map(count).sum::<usize>(),
+        AstNode::Function(f) => 1 + count(&f.args),
+        _ => 1,
+    }
+}
+
 #[pymodule]
 fn cfn_decode_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_only, m)?)?;
     Ok(())
 }
