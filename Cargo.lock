@@ -20,17 +20,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cfn-decode-py"
-version = "0.1.0"
-dependencies = [
- "cfn-ast",
- "pyo3",
-]
-
-[[package]]
 name = "cfn-lint-rs"
 version = "0.1.0"
 dependencies = [
+ "cfn-ast",
  "pyo3",
 ]
 

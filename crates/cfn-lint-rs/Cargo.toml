@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 # abi3-py311 matches requires-python's floor: one wheel per platform keeps
 # working on later Python releases without a rebuild.
 [dependencies]
+cfn-ast = { path = "../cfn-ast", version = "0.1.0" }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
 
 [lints]

@@ -1,4 +1,4 @@
-//! Materialise a cfn-ast tree into cfn-lint's dict_node/list_node/str_node.
+//! Decode: materialise a cfn-ast tree into cfn-lint's dict_node/list_node/str_node.
 //!
 //! Calls the existing Python classes rather than `#[pyclass(extends=PyDict)]`,
 //! which does not compile under abi3 (pyo3 #1344).
@@ -199,8 +199,7 @@ fn count(n: &AstNode) -> usize {
     }
 }
 
-#[pymodule]
-fn cfn_decode_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(parse_only, m)?)?;
     Ok(())
