@@ -181,6 +181,84 @@ fn marker_to_pos(m: Marker) -> Position {
 const UNCONVERTED_SUFFIXES: &[&str] = &["Ref", "Condition"];
 const FN_PREFIX: &str = "Fn::";
 
+/// The handle a YAML type tag resolves to. "!!str" and friends arrive with
+/// this handle and name the type the scalar must take.
+const YAML_TYPE_HANDLE: &str = "tag:yaml.org,2002:";
+
+/// The values PyYAML's bool constructor accepts, which it looks up lowercased
+/// and so is laxer than the implicit resolver.
+fn tagged_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "yes" | "true" | "on" => Some(true),
+        "no" | "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// PyYAML's float constructor, which is laxer than the implicit resolver:
+/// it cleans the scalar and hands it to float(), so a tagged "1e3" is a
+/// number even though a plain one is a string.
+fn tagged_float(value: &str) -> Option<f64> {
+    let cleaned = value.replace('_', "").to_ascii_lowercase();
+    let (negative, body, _) = split_sign(&cleaned);
+    let magnitude = match body {
+        ".inf" => f64::INFINITY,
+        ".nan" => return Some(f64::NAN),
+        _ if body.contains(':') => {
+            let (sexa, frac) = body.split_once('.').unwrap_or((body, ""));
+            let whole = sexagesimal(sexa, true)? as f64;
+            let frac: f64 = if frac.is_empty() {
+                0.0
+            } else {
+                format!("0.{}", digits_in(frac, 10)?).parse().ok()?
+            };
+            whole + frac
+        }
+        _ => body.parse().ok()?,
+    };
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// Coerce a scalar to an explicitly tagged type the way PyYAML's constructors
+/// do. None means the tag is not a scalar type and the node already has the
+/// right shape; Err names a value the type cannot take, which PyYAML raises on.
+fn coerce_type_tag(suffix: &str, value: &str, span: Span) -> Option<Result<AstNode, String>> {
+    let node = match suffix {
+        "str" => AstNode::String(StringNode {
+            value: value.to_string(),
+            span,
+        }),
+        // a null tag discards the value entirely, even a non-empty one
+        "null" => AstNode::Null(NullNode { span }),
+        "bool" => match tagged_bool(value) {
+            Some(value) => AstNode::Bool(BoolNode { value, span }),
+            None => return Some(Err(format!("invalid boolean value {value:?}"))),
+        },
+        "int" => match resolve_yaml11_int(value) {
+            Some(repr) => {
+                let magnitude = int_magnitude_as_f64(&repr.digits, repr.radix);
+                AstNode::Number(NumberNode {
+                    value: if repr.negative { -magnitude } else { magnitude },
+                    span,
+                    int_repr: Some(repr),
+                })
+            }
+            None => return Some(Err(format!("invalid integer value {value:?}"))),
+        },
+        "float" => match tagged_float(value) {
+            Some(value) => AstNode::Number(NumberNode {
+                value,
+                span,
+                int_repr: None,
+            }),
+            None => return Some(Err(format!("invalid float value {value:?}"))),
+        },
+        // seq and map already decode to the shape their tag names
+        _ => return None,
+    };
+    Some(Ok(node))
+}
+
 /// Resolve a shorthand tag the way PyYAML's multi-constructor for the "!"
 /// handle does: any `!Foo` is `Fn::Foo`, bar the two written without a prefix.
 /// An allowlist would silently drop both a Rules-section function and a
@@ -217,6 +295,7 @@ struct CfnYamlLoader {
     alias_uses: Vec<(usize, Position, Vec<PathSeg>)>,
     expanded_nodes: usize,
     expansion_exceeded: bool,
+    scalar_error: Option<String>,
 }
 
 impl CfnYamlLoader {
@@ -231,6 +310,7 @@ impl CfnYamlLoader {
             alias_uses: Vec::new(),
             expanded_nodes: 0,
             expansion_exceeded: false,
+            scalar_error: None,
         }
     }
 
@@ -469,6 +549,21 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     return;
                 }
 
+                // An explicit type tag overrides both the quoting and the
+                // implicit resolution below
+                if let Some(t) = tag.as_ref().filter(|t| t.handle == YAML_TYPE_HANDLE) {
+                    if let Some(result) = coerce_type_tag(&t.suffix, &value, span) {
+                        match result {
+                            Ok(node) => {
+                                self.register_anchor(anchor_id, &node);
+                                self.insert_node(node);
+                            }
+                            Err(message) => self.scalar_error = Some(message),
+                        }
+                        return;
+                    }
+                }
+
                 // Quoted strings stay as strings
                 let node = if style != TScalarStyle::Plain {
                     AstNode::String(StringNode { value, span })
@@ -530,6 +625,9 @@ pub fn parse_yaml_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse
         .map_err(|e| ParseError::Yaml(e.to_string()))?;
     if loader.expansion_exceeded {
         return Err(ParseError::AliasExpansionTooLarge(MAX_EXPANDED_NODES));
+    }
+    if let Some(message) = loader.scalar_error {
+        return Err(ParseError::Yaml(message));
     }
     let node = loader.result.ok_or(ParseError::EmptyDocument)?;
     let aliases = loader
@@ -1098,6 +1196,77 @@ mod tests {
             let ast = parse_yaml(src).expect("parses");
             let f = function_at(&ast, "k").unwrap_or_else(|| panic!("{src} should be a function"));
             assert_eq!(f.name, want, "{src}");
+        }
+    }
+
+    /// An explicit type tag overrides quoting and implicit resolution alike.
+    #[test]
+    fn test_type_tags_coerce_the_scalar() {
+        let ast = parse_yaml("k: !!str 5\n").expect("parses");
+        assert_eq!(obj(&ast).get("k").and_then(|n| n.as_str()), Some("5"));
+
+        // a plain 1e3 is a string, but the float constructor is laxer
+        for (src, want) in [
+            ("k: !!float \"1e3\"\n", 1000.0),
+            ("k: !!float 2\n", 2.0),
+            ("k: !!float \".inf\"\n", f64::INFINITY),
+        ] {
+            let ast = parse_yaml(src).expect("parses");
+            assert_eq!(
+                obj(&ast).get("k").and_then(|n| n.as_f64()),
+                Some(want),
+                "{src}"
+            );
+        }
+
+        // the int constructor keeps the radix prefixes
+        for (src, want) in [
+            ("k: !!int \"010\"\n", 8.0),
+            ("k: !!int \"0x10\"\n", 16.0),
+            ("k: !!int \"1_000\"\n", 1000.0),
+        ] {
+            let ast = parse_yaml(src).expect("parses");
+            assert_eq!(
+                obj(&ast).get("k").and_then(|n| n.as_f64()),
+                Some(want),
+                "{src}"
+            );
+        }
+
+        // bool is looked up lowercased, so it takes more than the plain form
+        for (src, want) in [
+            ("k: !!bool \"TRUE\"\n", true),
+            ("k: !!bool \"yes\"\n", true),
+            ("k: !!bool \"off\"\n", false),
+        ] {
+            let ast = parse_yaml(src).expect("parses");
+            assert_eq!(
+                obj(&ast).get("k").and_then(|n| n.as_bool()),
+                Some(want),
+                "{src}"
+            );
+        }
+
+        // a null tag discards whatever was written
+        for src in ["k: !!null \"\"\n", "k: !!null\n", "k: !!null \"x\"\n"] {
+            let ast = parse_yaml(src).expect("parses");
+            assert!(
+                matches!(obj(&ast).get("k"), Some(AstNode::Null(_))),
+                "{src}"
+            );
+        }
+    }
+
+    /// PyYAML raises for these, so parsing must fail rather than guess.
+    #[test]
+    fn test_type_tags_reject_a_value_the_type_cannot_take() {
+        for src in [
+            "k: !!int \"abc\"\n",
+            "k: !!int \"1.5\"\n",
+            "k: !!float \"abc\"\n",
+            "k: !!bool \"maybe\"\n",
+        ] {
+            assert!(parse_yaml(src).is_err(), "{src} should not parse");
         }
     }
 
