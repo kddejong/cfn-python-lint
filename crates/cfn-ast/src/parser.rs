@@ -22,6 +22,9 @@ pub enum ParseError {
 /// amplify a tiny document exponentially, so cap what an alias may expand to.
 pub const MAX_EXPANDED_NODES: usize = 250_000;
 
+/// The YAML merge key.
+const MERGE_KEY: &str = "<<";
+
 /// One step of the path to a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathSeg {
@@ -36,6 +39,41 @@ pub struct YamlAliasUse {
     pub name: String,
     pub path: Vec<PathSeg>,
     pub span: Span,
+}
+
+/// Collect the entries a merge key splices in. A sequence of sources is
+/// spliced in reverse, so an earlier source wins over a later one.
+fn collect_merge(value: &AstNode, out: &mut Vec<ObjectEntry>) {
+    match value {
+        AstNode::Object(o) => out.extend(o.entries.iter().cloned()),
+        AstNode::Array(a) => {
+            for item in a.elements.iter().rev() {
+                collect_merge(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Apply YAML merge keys, matching PyYAML: spliced entries are placed before
+/// the explicit ones, so an explicit key wins.
+fn apply_merge_keys(node: &mut AstNode) {
+    let AstNode::Object(obj) = node else { return };
+    if !obj.entries.iter().any(|e| e.key == MERGE_KEY) {
+        return;
+    }
+    let mut entries: Vec<ObjectEntry> = Vec::new();
+    let mut explicit: Vec<ObjectEntry> = Vec::new();
+    for entry in obj.entries.drain(..) {
+        if entry.key == MERGE_KEY {
+            collect_merge(&entry.value, &mut entries);
+        } else {
+            explicit.push(entry);
+        }
+    }
+    entries.append(&mut explicit);
+    obj.entries = entries;
+    obj.using_merge = true;
 }
 
 /// Count a node and its descendants, counting mapping values but not keys.
@@ -333,6 +371,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                             start: marker_to_pos(mark),
                             end: Position::default(),
                         },
+                        using_merge: false,
                     }),
                     func_name,
                 ));
@@ -345,6 +384,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 let anchor_id = self.anchor_stack.pop().unwrap_or(0);
                 self.pending_key_stack.pop();
                 let (mut node, func_name) = self.doc_stack.pop().unwrap();
+                apply_merge_keys(&mut node);
                 // Update end position
                 if let AstNode::Object(obj) = &mut node {
                     obj.span.end = marker_to_pos(mark);
@@ -813,7 +853,11 @@ fn convert_json_spanned(value: &spanned::Value, idx: &LineIndex) -> AstNode {
                     key_span,
                 });
             }
-            AstNode::Object(ObjectNode { entries, span })
+            AstNode::Object(ObjectNode {
+                entries,
+                span,
+                using_merge: false,
+            })
         }
         json_spanned_value::Value::Array(arr) => AstNode::Array(ArrayNode {
             elements: arr.iter().map(|v| convert_json_spanned(v, idx)).collect(),
@@ -983,6 +1027,52 @@ mod tests {
     use super::*;
     use crate::context::Context;
     use std::sync::Arc;
+
+    fn obj(ast: &AstNode) -> &ObjectNode {
+        match ast {
+            AstNode::Object(o) => o,
+            other => panic!("expected object, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_merge_key_splices_and_explicit_wins() {
+        let src = "a: &x\n  k: base\n  only: 1\nb:\n  <<: *x\n  k: mine\n";
+        let ast = parse_yaml(src).expect("parses");
+        let b = obj(obj(&ast).get("b").expect("b"));
+        assert!(b.using_merge);
+        // merged entries come first, so the explicit key wins in the dict
+        assert_eq!(b.keys().collect::<Vec<_>>(), vec!["k", "only", "k"]);
+        assert_eq!(b.entries.last().expect("last").value.as_str(), Some("mine"));
+        assert!(!b.entries.iter().any(|e| e.key == "<<"));
+    }
+
+    #[test]
+    fn test_merge_key_is_not_set_without_one() {
+        let ast = parse_yaml("a:\n  k: v\n").expect("parses");
+        assert!(!obj(obj(&ast).get("a").expect("a")).using_merge);
+    }
+
+    #[test]
+    fn test_merge_from_a_sequence_prefers_the_earlier_source() {
+        let src = "a: &x\n  k: fromA\nb: &y\n  k: fromB\nc:\n  <<: [*x, *y]\n";
+        let ast = parse_yaml(src).expect("parses");
+        let c = obj(obj(&ast).get("c").expect("c"));
+        // spliced in reverse, so the earlier source lands last and wins
+        assert_eq!(
+            c.entries.last().expect("last").value.as_str(),
+            Some("fromA")
+        );
+    }
+
+    #[test]
+    fn test_merge_only_marks_the_mapping_that_used_it() {
+        let src = "a: &x\n  k: v\nouter:\n  inner:\n    <<: *x\n";
+        let ast = parse_yaml(src).expect("parses");
+        let outer = obj(obj(&ast).get("outer").expect("outer"));
+        assert!(!outer.using_merge, "the parent did not use a merge key");
+        assert!(obj(outer.get("inner").expect("inner")).using_merge);
+    }
 
     #[test]
     fn test_alias_resolves_to_the_anchored_value() {

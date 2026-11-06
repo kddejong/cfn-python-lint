@@ -41,6 +41,8 @@ pub struct ObjectNode {
     /// Ordered list of entries, preserving duplicates and non-string keys.
     pub entries: Vec<ObjectEntry>,
     pub span: Span,
+    /// Whether a YAML merge key ("<<") contributed entries to this mapping.
+    pub using_merge: bool,
 }
 
 impl ObjectNode {
