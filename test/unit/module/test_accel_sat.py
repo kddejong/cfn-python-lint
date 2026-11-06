@@ -8,6 +8,7 @@ import pytest
 import cfnlint.accel as accel
 
 CnfSolver = accel.get("CnfSolver")
+sat_solve = accel.get("sat_solve")
 
 pytestmark = pytest.mark.skipif(CnfSolver is None, reason="native module absent")
 
@@ -61,3 +62,12 @@ def test_zero_literal_is_rejected(call):
 def test_non_integer_literal_is_rejected():
     with pytest.raises(TypeError):
         CnfSolver([["a"]])
+
+
+def test_sat_solve_rejects_bad_input():
+    """sat_solve shares the validated construction path, so it agrees with CnfSolver"""
+    assert sat_solve([[]]) is False
+    assert sat_solve([[1], [-1]]) is False
+    assert sat_solve([[1, -1]]) is True
+    with pytest.raises(ValueError):
+        sat_solve([[0]])
