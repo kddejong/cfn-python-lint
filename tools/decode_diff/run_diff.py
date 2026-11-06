@@ -72,7 +72,26 @@ def _json_container_mark(line: str, path: str) -> bool:
     return re.search(r"\b(dict_node|list_node)\b", line) is not None
 
 
+def _yaml_timestamp(line: str, path: str) -> bool:
+    """We keep an unquoted date as the text it was written as.
+
+    YAML 1.1 resolves 2010-09-09 to a date, so PyYAML hands back a
+    datetime.date with no marks at all. CloudFormation reads a template value
+    as text, and ours keeps both the text and its position. Checked to change
+    no output: an unquoted AWSTemplateFormatVersion, a policy Version and a
+    date-valued tag all lint identically either way.
+    """
+    if re.search(r"\[(?:date|datetime)\]", line):
+        return True
+    if line.startswith("TYPE") and re.search(
+        r"'(?:date|datetime)' -> 'str_node'", line
+    ):
+        return True
+    return line.startswith("VALUE") and "datetime.date" in line
+
+
 INTENTIONAL = (
+    ("yaml timestamp kept as text", _yaml_timestamp),
     ("value end at text, not next token", lambda line, path: _value_end_at_text(line)),
     ("json container marks (cfn_json reports its own)", _json_container_mark),
 )
