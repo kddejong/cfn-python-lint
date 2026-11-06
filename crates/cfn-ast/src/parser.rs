@@ -491,7 +491,10 @@ impl MarkedEventReceiver for CfnYamlLoader {
                                 name: entry.key.clone(),
                                 args: Box::new(entry.value.clone()),
                                 span: Span {
-                                    start: marker_to_pos(start_mark),
+                                    // the mapping's own start, which is its
+                                    // first key in block form and its "{" in
+                                    // flow form
+                                    start: obj.span.start,
                                     end: marker_to_pos(mark),
                                 },
                                 form: FunctionForm::LongForm,

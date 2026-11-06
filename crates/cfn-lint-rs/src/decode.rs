@@ -118,7 +118,7 @@ pub(crate) fn materialize<'py>(
                 }
                 // multi_constructor: plain str key, plain container args
                 FunctionForm::Shorthand => {
-                    let v = shorthand_args(py, n, &f.name, &f.args)?;
+                    let v = shorthand_args(py, n, &f.name, &f.args, f.span)?;
                     inner.set_item(f.name.as_str(), v)?;
                 }
             }
@@ -134,6 +134,7 @@ fn shorthand_args<'py>(
     n: &Nodes<'py>,
     name: &str,
     args: &AstNode,
+    span: Span,
 ) -> PyResult<Bound<'py, PyAny>> {
     // construct_getatt: "a.b" -> list_node(["a", "b"])
     if name == "Fn::GetAtt" {
@@ -142,7 +143,9 @@ fn shorthand_args<'py>(
             for part in sn.value.splitn(2, '.') {
                 items.append(part)?;
             }
-            let (vs, ve) = n.marks(sn.span)?;
+            // construct_getatt marks it with the tagged node's own span, which
+            // starts at the tag rather than at the scalar after it
+            let (vs, ve) = n.marks(span)?;
             return n.list_node.call1((items, vs, ve));
         }
     }
