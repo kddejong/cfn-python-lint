@@ -104,7 +104,6 @@ fn materialize<'py>(
     }
 }
 
-
 /// Shorthand args mirror multi_constructor: the container is plain, its
 /// children are fully constructed nodes.
 fn shorthand_args<'py>(
