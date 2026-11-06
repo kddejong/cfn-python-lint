@@ -7,25 +7,8 @@ use pyo3::prelude::*;
 /// Lets the Rust solver be compared against sympy on identical input.
 #[pyfunction]
 fn sat_solve(clauses: Vec<Vec<i64>>) -> PyResult<bool> {
-    let mut f = cfn_sat::CnfFormula::new();
-    let nvars = clauses
-        .iter()
-        .flatten()
-        .map(|l| l.unsigned_abs())
-        .max()
-        .unwrap_or(0);
-    for v in 1..=nvars {
-        f.get_or_create_var(&v.to_string());
-    }
-    for clause in &clauses {
-        f.add_clause(
-            clause
-                .iter()
-                .map(|&l| ((l.unsigned_abs() - 1) as usize, l > 0))
-                .collect(),
-        );
-    }
-    Ok(f.is_satisfiable())
+    let solver = cfn_sat::Solver::from_clauses(&clauses).map_err(value_error)?;
+    solver.is_satisfiable(&[]).map_err(value_error)
 }
 
 /// A DIMACS CNF formula built once and decided under per-query assumptions.

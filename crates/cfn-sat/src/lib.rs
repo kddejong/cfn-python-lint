@@ -54,11 +54,10 @@ impl CnfFormula {
         }
     }
 
-    /// Add a raw clause (disjunction of literals).
+    /// Add a raw clause (disjunction of literals). An empty clause is false,
+    /// so keeping it is what makes the formula unsatisfiable.
     pub fn add_clause(&mut self, clause: Vec<(usize, bool)>) {
-        if !clause.is_empty() {
-            self.clauses.push(clause);
-        }
+        self.clauses.push(clause);
     }
 
     /// Convert an expression to CNF clauses and add them.
@@ -653,6 +652,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_cnf_formula_empty_clause_is_unsat() {
+        let mut cnf = CnfFormula::new();
+        let v = cnf.get_or_create_var("a");
+        cnf.add_clause(vec![(v, true)]);
+        cnf.add_clause(Vec::new());
+        assert!(!cnf.is_satisfiable());
+    }
+
+    #[test]
+    fn test_cnf_formula_no_clauses_is_sat() {
+        assert!(CnfFormula::new().is_satisfiable());
     }
 
     #[test]
