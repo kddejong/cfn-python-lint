@@ -56,23 +56,7 @@ def _value_end_at_text(line: str) -> bool:
     return pl > rl
 
 
-def _json_container_mark(line: str, path: str) -> bool:
-    """cfn_json's marks for a JSON object or array do not describe it.
-
-    On one line it reports two columns past the opening bracket; across
-    several it reports a line the container does not start on and a column
-    past the end of that line. Ours cover the container text exactly, checked
-    against the source. Same root cause as the key end_mark that comes out
-    with a negative column.
-    """
-    if not path.endswith(".json"):
-        return False
-    if not line.startswith(("START", "END")):
-        return False
-    return re.search(r"\b(dict_node|list_node)\b", line) is not None
-
-
-def _yaml_timestamp(line: str, path: str) -> bool:
+def _yaml_timestamp(line: str) -> bool:
     """We keep an unquoted date as the text it was written as.
 
     YAML 1.1 resolves 2010-09-09 to a date, so PyYAML hands back a
@@ -83,23 +67,52 @@ def _yaml_timestamp(line: str, path: str) -> bool:
     """
     if re.search(r"\[(?:date|datetime)\]", line):
         return True
-    if line.startswith("TYPE") and re.search(
-        r"'(?:date|datetime)' -> 'str_node'", line
-    ):
+    retyped = re.search(r"'(?:date|datetime)' -> 'str_node'", line)
+    if line.startswith("TYPE") and retyped:
         return True
     return line.startswith("VALUE") and "datetime.date" in line
 
 
+def impossible_marks(records: list[tuple], text: str) -> set[str]:
+    """Paths where the baseline's own mark cannot be right.
+
+    Judged without reference to ours: an end before its own start, a negative
+    column, or a column past the end of the line it names. cfn_json produces
+    all three, from the line arithmetic in get_beg_end_mark, and every mark it
+    disagrees with us about is one of them.
+    """
+    lines = text.split("\n")
+    broken = set()
+    for path, _type, _value, start, end in records:
+        if start is None or end is None:
+            continue
+        sl, sc = (int(v) for v in start.split(":"))
+        el, ec = (int(v) for v in end.split(":"))
+        if sc < 0 or ec < 0:
+            broken.add(path)
+        elif (el, ec) < (sl, sc):
+            broken.add(path)
+        elif el < len(lines) and ec > len(lines[el]):
+            broken.add(path)
+    return broken
+
+
+def _line_path(line: str) -> str:
+    parts = line.split()
+    return parts[1] if len(parts) > 1 else ""
+
+
 INTENTIONAL = (
     ("yaml timestamp kept as text", _yaml_timestamp),
-    ("value end at text, not next token", lambda line, path: _value_end_at_text(line)),
-    ("json container marks (cfn_json reports its own)", _json_container_mark),
+    ("value end at text, not next token", _value_end_at_text),
 )
 
 
-def classify(line: str, path: str) -> str | None:
+def classify(line: str, broken: set[str]) -> str | None:
+    if line.startswith(("START", "END")) and _line_path(line) in broken:
+        return "baseline mark is impossible (cfn_json)"
     for name, matches in INTENTIONAL:
-        if matches(line, path):
+        if matches(line):
             return name
     return None
 
@@ -146,14 +159,16 @@ def main() -> int:
             examples.setdefault(k, f)
             continue
         stats["compared"] += 1
-        d = diff(list(canonical(py)), list(canonical(rs)), limit=400)
+        py_records = list(canonical(py))
+        broken = impossible_marks(py_records, src)
+        d = diff(py_records, list(canonical(rs)), limit=400)
         if not d:
             stats["identical"] += 1
             clean.append(f)
             continue
         dirty[f] = len(d)
         for line in d:
-            name = classify(line, f)
+            name = classify(line, broken)
             if name is not None:
                 accepted[name] += 1
                 continue
