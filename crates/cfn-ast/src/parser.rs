@@ -664,7 +664,11 @@ fn convert_json_spanned(value: &spanned::Value, idx: &LineIndex) -> AstNode {
                             args: Box::new(convert_json_spanned(val, idx)),
                             span,
                             form: FunctionForm::LongForm,
-                            key_span: Some(idx.span(key.start().saturating_add(1)..key.end().saturating_sub(1))),
+                            key_span: Some(
+                                idx.span(
+                                    key.start().saturating_add(1)..key.end().saturating_sub(1),
+                                ),
+                            ),
                         });
                     }
                 }
