@@ -86,6 +86,10 @@ pub struct Tag {
     pub handle: String,
     /// The suffix of the tag.
     pub suffix: String,
+    /// Where the tag itself was written. A tagged node's span starts here,
+    /// which is the only way to place it when the tag and the value are
+    /// separated by more than one space or by a line break.
+    pub mark: Marker,
 }
 
 impl Event {
@@ -883,7 +887,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
 
         self.pop_state();
         self.skip();
-        Ok((Event::MappingEnd, marker))
+        Ok((Event::MappingEnd, marker.after()))
     }
 
     fn flow_mapping_value(&mut self, empty: bool) -> ParseResult {
@@ -924,7 +928,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
             Token(mark, TokenType::FlowSequenceEnd) => {
                 self.pop_state();
                 self.skip();
-                return Ok((Event::SequenceEnd, mark));
+                return Ok((Event::SequenceEnd, mark.after()));
             }
             Token(_, TokenType::FlowEntry) if !first => {
                 self.skip();
@@ -941,7 +945,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
             Token(mark, TokenType::FlowSequenceEnd) => {
                 self.pop_state();
                 self.skip();
-                Ok((Event::SequenceEnd, mark))
+                Ok((Event::SequenceEnd, mark.after()))
             }
             Token(mark, TokenType::Key) => {
                 self.state = State::FlowSequenceEntryMappingKey;
@@ -1059,10 +1063,12 @@ impl<T: Iterator<Item = char>> Parser<T> {
                 Some(prefix) => Ok(Tag {
                     handle: prefix.to_string(),
                     suffix,
+                    mark,
                 }),
                 None => Ok(Tag {
                     handle: "tag:yaml.org,2002:".to_string(),
                     suffix,
+                    mark,
                 }),
             }
         } else if handle.is_empty() && suffix == "!" {
@@ -1071,10 +1077,12 @@ impl<T: Iterator<Item = char>> Parser<T> {
                 Some(prefix) => Ok(Tag {
                     handle: prefix.to_string(),
                     suffix,
+                    mark,
                 }),
                 None => Ok(Tag {
                     handle: String::new(),
                     suffix,
+                    mark,
                 }),
             }
         } else {
@@ -1084,6 +1092,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
                 Ok(Tag {
                     handle: prefix.to_string(),
                     suffix,
+                    mark,
                 })
             } else {
                 // Otherwise, it may be a local handle. With a local handle, the handle is set to
@@ -1096,6 +1105,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
                     Ok(Tag {
                         handle: handle.to_string(),
                         suffix,
+                        mark,
                     })
                 }
             }
