@@ -77,7 +77,10 @@ def diff(a: list[tuple], b: list[tuple], limit: int = 25) -> list[str]:
             continue
         for field, i in (("type", 1), ("value", 2), ("start", 3), ("end", 4)):
             if ra[i] != rb[i]:
-                out.append(f"{field.upper():8s} {p}  {ra[i]!r} -> {rb[i]!r}")
+                # a position difference reads very differently on a scalar
+                # than on a container, so name the node it is about
+                kind = f"  [{ra[1]}]" if field in ("start", "end") else ""
+                out.append(f"{field.upper():8s} {p}  {ra[i]!r} -> {rb[i]!r}{kind}")
                 if len(out) >= limit:
                     return out
 
