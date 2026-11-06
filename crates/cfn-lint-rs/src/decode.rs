@@ -12,6 +12,7 @@ use pyo3::types::{PyDict, PyList};
 /// Cached handles to the Python classes the tree is built from.
 struct Nodes<'py> {
     dict_node: Bound<'py, PyAny>,
+    yaml_alias: Bound<'py, PyAny>,
     list_node: Bound<'py, PyAny>,
     str_node: Bound<'py, PyAny>,
     mark: Bound<'py, PyAny>,
@@ -23,6 +24,7 @@ impl<'py> Nodes<'py> {
         let mark = py.import("cfnlint.decode.mark")?;
         Ok(Self {
             dict_node: node.getattr("dict_node")?,
+            yaml_alias: py.import("cfnlint.decode.cfn_yaml")?.getattr("YamlAlias")?,
             list_node: node.getattr("list_node")?,
             str_node: node.getattr("str_node")?,
             mark: mark.getattr("Mark")?,
@@ -148,19 +150,45 @@ fn shorthand_args<'py>(
     }
 }
 
+impl<'py> Nodes<'py> {
+    fn alias_list(
+        &self,
+        py: Python<'py>,
+        aliases: &[parser::YamlAliasUse],
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        aliases
+            .iter()
+            .map(|a| {
+                let path = PyList::empty(py);
+                for seg in &a.path {
+                    match seg {
+                        parser::PathSeg::Key(k) => path.append(k)?,
+                        parser::PathSeg::Index(i) => path.append(i)?,
+                    }
+                }
+                let (s, e) = self.marks(a.span)?;
+                Ok(self
+                    .yaml_alias
+                    .call1((a.name.as_str(), path, s, e))?
+                    .unbind())
+            })
+            .collect()
+    }
+}
+
 /// Parse and materialise. `is_json` picks the parser; None auto-detects.
 #[pyfunction]
 #[pyo3(signature = (source, is_json=None))]
 fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyAny>> {
     let parsed = match is_json {
-        Some(true) => parser::parse_json(source),
-        Some(false) => parser::parse_yaml(source),
-        None => parser::parse(source),
+        Some(true) => parser::parse_json(source).map(|ast| (ast, Vec::new())),
+        Some(false) => parser::parse_yaml_with_aliases(source),
+        None => parser::parse_with_aliases(source),
     };
     let nodes = Nodes::new(py)?;
 
-    let ast = match parsed {
-        Ok(ast) => ast,
+    let (ast, aliases) = match parsed {
+        Ok(parsed) => parsed,
         // cfn_yaml.load returns dict_node({}) for an empty or comments-only file
         Err(parser::ParseError::EmptyDocument) => {
             let (s, e) = nodes.marks(Span::default())?;
@@ -169,7 +197,12 @@ fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyA
         }
         Err(e) => return Err(PyValueError::new_err(format!("{e}"))),
     };
-    Ok(materialize(py, &nodes, &ast)?.unbind())
+    let out = materialize(py, &nodes, &ast)?;
+    // CloudFormation rejects aliases, so W1101 needs where each one was used
+    if !aliases.is_empty() && out.is_instance_of::<PyDict>() {
+        out.setattr("yaml_aliases", nodes.alias_list(py, &aliases)?)?;
+    }
+    Ok(out.unbind())
 }
 
 /// Parse only, discarding the tree. Isolates parse cost from the cost of

@@ -1,4 +1,5 @@
 use crate::node::*;
+use std::collections::HashMap;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -9,6 +10,48 @@ pub enum ParseError {
     Json(#[from] serde_json::Error),
     #[error("empty document")]
     EmptyDocument,
+    #[error(
+        "template resolves to more than {0} nodes once YAML aliases are expanded; \
+         this is not supported and may indicate YAML alias amplification"
+    )]
+    AliasExpansionTooLarge(usize),
+}
+
+/// CloudFormation rejects YAML aliases, but the AWS CLI "package" command and
+/// SAM resolve them client-side, so we resolve them too. Nested aliases can
+/// amplify a tiny document exponentially, so cap what an alias may expand to.
+pub const MAX_EXPANDED_NODES: usize = 250_000;
+
+/// One step of the path to a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathSeg {
+    Key(String),
+    Index(usize),
+}
+
+/// Where an alias was used in the source. The resolved tree cannot tell an
+/// aliased value from a literal one, so this is recorded while parsing.
+#[derive(Debug, Clone)]
+pub struct YamlAliasUse {
+    pub name: String,
+    pub path: Vec<PathSeg>,
+    pub span: Span,
+}
+
+/// Count a node and its descendants, counting mapping values but not keys.
+fn count_nodes(node: &AstNode) -> usize {
+    match node {
+        AstNode::Object(o) => {
+            1 + o
+                .entries
+                .iter()
+                .map(|e| count_nodes(&e.value))
+                .sum::<usize>()
+        }
+        AstNode::Array(a) => 1 + a.elements.iter().map(count_nodes).sum::<usize>(),
+        AstNode::Function(f) => 1 + count_nodes(&f.args),
+        _ => 1,
+    }
 }
 
 const CFN_FUNCTIONS: &[&str] = &[
@@ -140,6 +183,13 @@ struct CfnYamlLoader {
     pending_key_stack: Vec<Option<PendingKey>>,
     mark_stack: Vec<Marker>,
     result: Option<AstNode>,
+    /// Completed anchored nodes with their node counts, keyed by anchor id.
+    anchors: HashMap<usize, (AstNode, usize)>,
+    /// Anchor id of each open collection, parallel to the mark stack.
+    anchor_stack: Vec<usize>,
+    alias_uses: Vec<(usize, Position, Vec<PathSeg>)>,
+    expanded_nodes: usize,
+    expansion_exceeded: bool,
 }
 
 impl CfnYamlLoader {
@@ -149,7 +199,38 @@ impl CfnYamlLoader {
             pending_key_stack: Vec::new(),
             mark_stack: Vec::new(),
             result: None,
+            anchors: HashMap::new(),
+            anchor_stack: Vec::new(),
+            alias_uses: Vec::new(),
+            expanded_nodes: 0,
+            expansion_exceeded: false,
         }
+    }
+
+    /// Record a completed node so later aliases can resolve to it.
+    fn register_anchor(&mut self, id: usize, node: &AstNode) {
+        if id != 0 {
+            self.anchors.insert(id, (node.clone(), count_nodes(node)));
+        }
+    }
+
+    /// Path to the position currently being filled.
+    fn current_path(&self) -> Vec<PathSeg> {
+        let mut path = Vec::new();
+        let mut pk = 0usize;
+        for (node, _) in &self.doc_stack {
+            match node {
+                AstNode::Object(_) => {
+                    if let Some(Some(key)) = self.pending_key_stack.get(pk) {
+                        path.push(PathSeg::Key(key.key.clone()));
+                    }
+                    pk += 1;
+                }
+                AstNode::Array(arr) => path.push(PathSeg::Index(arr.elements.len())),
+                _ => {}
+            }
+        }
+        path
     }
 
     fn insert_node(&mut self, node: AstNode) {
@@ -202,7 +283,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     self.result = Some(node);
                 }
             }
-            Event::SequenceStart(_, tag) => {
+            Event::SequenceStart(anchor_id, tag) => {
                 let func_name = tag.as_ref().and_then(resolve_tag).map(String::from);
                 self.doc_stack.push((
                     AstNode::Array(ArrayNode {
@@ -215,9 +296,11 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     func_name,
                 ));
                 self.mark_stack.push(mark);
+                self.anchor_stack.push(anchor_id);
             }
             Event::SequenceEnd => {
                 let start_mark = self.mark_stack.pop().unwrap_or(mark);
+                let anchor_id = self.anchor_stack.pop().unwrap_or(0);
                 let (mut node, func_name) = self.doc_stack.pop().unwrap();
                 // Update end position
                 if let AstNode::Array(arr) = &mut node {
@@ -238,9 +321,10 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 } else {
                     node
                 };
+                self.register_anchor(anchor_id, &node);
                 self.insert_node(node);
             }
-            Event::MappingStart(_, tag) => {
+            Event::MappingStart(anchor_id, tag) => {
                 let func_name = tag.as_ref().and_then(resolve_tag).map(String::from);
                 self.doc_stack.push((
                     AstNode::Object(ObjectNode {
@@ -254,9 +338,11 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 ));
                 self.pending_key_stack.push(None);
                 self.mark_stack.push(mark);
+                self.anchor_stack.push(anchor_id);
             }
             Event::MappingEnd => {
                 let start_mark = self.mark_stack.pop().unwrap_or(mark);
+                let anchor_id = self.anchor_stack.pop().unwrap_or(0);
                 self.pending_key_stack.pop();
                 let (mut node, func_name) = self.doc_stack.pop().unwrap();
                 // Update end position
@@ -306,9 +392,10 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 } else {
                     node
                 };
+                self.register_anchor(anchor_id, &node);
                 self.insert_node(node);
             }
-            Event::Scalar(value, style, _, tag) => {
+            Event::Scalar(value, style, anchor_id, tag) => {
                 let start = marker_to_pos(mark);
                 // value excludes the quotes; PyYAML's end_mark sits past them
                 let delims = match style {
@@ -374,10 +461,23 @@ impl MarkedEventReceiver for CfnYamlLoader {
                         }
                     }
                 };
+                self.register_anchor(anchor_id, &node);
                 self.insert_node(node);
             }
-            Event::Alias(_) => {
-                // Not supported yet
+            Event::Alias(id) => {
+                // An alias resolves to the anchored node, which keeps the
+                // anchor's span, matching PyYAML's shared object
+                if let Some((node, count)) = self.anchors.get(&id) {
+                    let (node, count) = (node.clone(), *count);
+                    self.expanded_nodes += count;
+                    if self.expanded_nodes > MAX_EXPANDED_NODES {
+                        self.expansion_exceeded = true;
+                        return;
+                    }
+                    self.alias_uses
+                        .push((id, marker_to_pos(mark), self.current_path()));
+                    self.insert_node(node);
+                }
             }
         }
     }
@@ -385,12 +485,38 @@ impl MarkedEventReceiver for CfnYamlLoader {
 
 /// Parse YAML text into an AstNode.
 pub fn parse_yaml(input: &str) -> Result<AstNode, ParseError> {
+    parse_yaml_with_aliases(input).map(|(node, _)| node)
+}
+
+/// Parse YAML text, also reporting every alias used in the source.
+pub fn parse_yaml_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse>), ParseError> {
     let mut loader = CfnYamlLoader::new();
     let mut parser = Parser::new(input.chars());
     parser
         .load(&mut loader, true)
         .map_err(|e| ParseError::Yaml(e.to_string()))?;
-    loader.result.ok_or(ParseError::EmptyDocument)
+    if loader.expansion_exceeded {
+        return Err(ParseError::AliasExpansionTooLarge(MAX_EXPANDED_NODES));
+    }
+    let node = loader.result.ok_or(ParseError::EmptyDocument)?;
+    let aliases = loader
+        .alias_uses
+        .into_iter()
+        .map(|(id, start, path)| {
+            let name = parser.anchor_name(id).unwrap_or_default().to_string();
+            // the token is "*name", so the end is that many columns along
+            let end = Position {
+                line: start.line,
+                column: start.column + 1 + name.chars().count() as u32,
+            };
+            YamlAliasUse {
+                name,
+                path,
+                span: Span { start, end },
+            }
+        })
+        .collect();
+    Ok((node, aliases))
 }
 
 /// Parse YAML text leniently — on error, recover the partial AST built so far.
@@ -839,11 +965,16 @@ fn regex_trailing_comma(input: &str, closing: char) -> Option<String> {
 
 /// Parse text as YAML or JSON (auto-detect by first non-whitespace char).
 pub fn parse(input: &str) -> Result<AstNode, ParseError> {
+    parse_with_aliases(input).map(|(node, _)| node)
+}
+
+/// Auto-detecting parse that also reports aliases. JSON has none.
+pub fn parse_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse>), ParseError> {
     let trimmed = input.trim_start();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        parse_json(input)
+        parse_json(input).map(|node| (node, Vec::new()))
     } else {
-        parse_yaml(input)
+        parse_yaml_with_aliases(input)
     }
 }
 
@@ -852,6 +983,75 @@ mod tests {
     use super::*;
     use crate::context::Context;
     use std::sync::Arc;
+
+    #[test]
+    fn test_alias_resolves_to_the_anchored_value() {
+        let (ast, aliases) = parse_yaml_with_aliases("a: &x\n  k: v\nb: *x\n").expect("parses");
+        let obj = match &ast {
+            AstNode::Object(o) => o,
+            other => panic!("expected object, got {other:?}"),
+        };
+        let a = format!("{:?}", obj.get("a").expect("a"));
+        let b = format!("{:?}", obj.get("b").expect("b"));
+        assert_eq!(a, b, "the alias should resolve to the anchored node");
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].name, "x");
+        assert_eq!(aliases[0].path, vec![PathSeg::Key("b".to_string())]);
+    }
+
+    #[test]
+    fn test_alias_in_a_sequence_records_its_index() {
+        let (_, aliases) = parse_yaml_with_aliases("a: &x 1\nb: [p, *x]\n").expect("parses");
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(
+            aliases[0].path,
+            vec![PathSeg::Key("b".to_string()), PathSeg::Index(1)]
+        );
+    }
+
+    #[test]
+    fn test_alias_span_covers_the_alias_token() {
+        let (_, aliases) = parse_yaml_with_aliases("a: &xy 1\nb: *xy\n").expect("parses");
+        let span = aliases[0].span;
+        assert_eq!(span.start.line, 1);
+        assert_eq!(span.start.column, 3);
+        assert_eq!(span.end.column, 6, "*xy is three characters past the start");
+    }
+
+    #[test]
+    fn test_no_aliases_means_no_alias_records() {
+        let (_, aliases) = parse_yaml_with_aliases("a: 1\nb: 2\n").expect("parses");
+        assert!(aliases.is_empty());
+    }
+
+    #[test]
+    fn test_nested_aliases_over_the_budget_are_rejected() {
+        let mut src = String::from("L0: &a0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for i in 1..8 {
+            let refs = (0..10)
+                .map(|_| format!("*a{}", i - 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            src.push_str(&format!("L{i}: &a{i} [{refs}]\n"));
+        }
+        match parse_yaml_with_aliases(&src) {
+            Err(ParseError::AliasExpansionTooLarge(limit)) => {
+                assert_eq!(limit, MAX_EXPANDED_NODES)
+            }
+            other => panic!("expected the expansion guard to fire, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_modest_alias_expansion_is_allowed() {
+        let src = "L0: &a0 [x, x]\nL1: &a1 [*a0, *a0]\nL2: [*a1, *a1]\n";
+        let (ast, aliases) = parse_yaml_with_aliases(src).expect("well under the budget");
+        assert_eq!(aliases.len(), 4, "two alias uses in L1 and two in L2");
+        match &ast {
+            AstNode::Object(o) => assert!(o.get("L2").is_some()),
+            other => panic!("expected object, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_parse_yaml_template() {
