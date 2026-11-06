@@ -213,9 +213,10 @@ impl PyAstNode {
     }
 
     /// Materialise this subtree as cfn-lint dict_node/list_node/str_node, so a
-    /// caller can move to the AST one level at a time.
+    /// caller can move to the AST one level at a time. String values follow the
+    /// YAML decoder and carry marks, which the JSON decoder does not give them.
     fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let nodes = Nodes::new(py)?;
+        let nodes = Nodes::new(py, false)?;
         Ok(materialize(py, &nodes, self.node()?)?.unbind())
     }
 

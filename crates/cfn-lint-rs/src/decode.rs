@@ -11,6 +11,8 @@ use pyo3::types::{PyDict, PyList};
 
 /// Cached handles to the Python classes the tree is built from.
 pub(crate) struct Nodes<'py> {
+    /// cfn_json wraps only mapping keys, so a JSON string value is a plain str.
+    json: bool,
     dict_node: Bound<'py, PyAny>,
     yaml_alias: Bound<'py, PyAny>,
     list_node: Bound<'py, PyAny>,
@@ -19,10 +21,11 @@ pub(crate) struct Nodes<'py> {
 }
 
 impl<'py> Nodes<'py> {
-    pub(crate) fn new(py: Python<'py>) -> PyResult<Self> {
+    pub(crate) fn new(py: Python<'py>, json: bool) -> PyResult<Self> {
         let node = py.import("cfnlint.decode.node")?;
         let mark = py.import("cfnlint.decode.mark")?;
         Ok(Self {
+            json,
             dict_node: node.getattr("dict_node")?,
             yaml_alias: py.import("cfnlint.decode.cfn_yaml")?.getattr("YamlAlias")?,
             list_node: node.getattr("list_node")?,
@@ -86,6 +89,10 @@ pub(crate) fn materialize<'py>(
             n.list_node.call1((items, s, e))
         }
         AstNode::String(sn) => {
+            if n.json {
+                // py_scanstring returns a plain str, so a value carries no marks
+                return Ok(sn.value.as_str().into_pyobject(py)?.into_any());
+            }
             let (s, e) = n.marks(sn.span)?;
             n.str_node.call1((sn.value.as_str(), s, e))
         }
@@ -194,12 +201,16 @@ impl<'py> Nodes<'py> {
 #[pyfunction]
 #[pyo3(signature = (source, is_json=None))]
 fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyAny>> {
-    let parsed = match is_json {
-        Some(true) => parser::parse_json(source).map(|ast| (ast, Vec::new())),
-        Some(false) => parser::parse_yaml_with_aliases(source),
-        None => parser::parse_with_aliases(source),
+    let json = is_json.unwrap_or_else(|| {
+        let trimmed = source.trim_start();
+        trimmed.starts_with('{') || trimmed.starts_with('[')
+    });
+    let parsed = if json {
+        parser::parse_json(source).map(|ast| (ast, Vec::new()))
+    } else {
+        parser::parse_yaml_with_aliases(source)
     };
-    let nodes = Nodes::new(py)?;
+    let nodes = Nodes::new(py, json)?;
 
     let (ast, aliases) = match parsed {
         Ok(parsed) => parsed,
