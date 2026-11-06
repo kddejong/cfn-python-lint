@@ -76,6 +76,16 @@ impl Marker {
 
     /// Return the column of the marker in the source.
     #[must_use]
+    /// The position just past this one. A closing bracket's token marks where
+    /// it sits, while a collection's end position is the point after it.
+    pub fn after(&self) -> Marker {
+        Marker {
+            index: self.index + 1,
+            line: self.line,
+            col: self.col + 1,
+        }
+    }
+
     pub fn col(&self) -> usize {
         self.col
     }

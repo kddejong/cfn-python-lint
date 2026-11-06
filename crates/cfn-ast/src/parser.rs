@@ -181,6 +181,15 @@ fn marker_to_pos(m: Marker) -> Position {
 const UNCONVERTED_SUFFIXES: &[&str] = &["Ref", "Condition"];
 const FN_PREFIX: &str = "Fn::";
 
+/// Where a tagged node's span starts: the tag itself when the tag makes it a
+/// function, otherwise the node's own mark.
+fn tag_mark(tag: &Option<Tag>, is_function: bool, fallback: Marker) -> Marker {
+    match tag {
+        Some(t) if is_function => t.mark,
+        _ => fallback,
+    }
+}
+
 /// The handle a YAML type tag resolves to. "!!str" and friends arrive with
 /// this handle and name the type the scalar must take.
 const YAML_TYPE_HANDLE: &str = "tag:yaml.org,2002:";
@@ -392,6 +401,9 @@ impl MarkedEventReceiver for CfnYamlLoader {
             }
             Event::SequenceStart(anchor_id, tag) => {
                 let func_name = tag.as_ref().and_then(resolve_tag);
+                // a tagged node's span starts at the tag, not at the "[" or
+                // the first entry, and only the tag's own mark can say where
+                let span_mark = tag_mark(&tag, func_name.is_some(), mark);
                 self.doc_stack.push((
                     AstNode::Array(ArrayNode {
                         elements: Vec::new(),
@@ -402,7 +414,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     }),
                     func_name,
                 ));
-                self.mark_stack.push(mark);
+                self.mark_stack.push(span_mark);
                 self.anchor_stack.push(anchor_id);
             }
             Event::SequenceEnd => {
@@ -433,6 +445,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
             }
             Event::MappingStart(anchor_id, tag) => {
                 let func_name = tag.as_ref().and_then(resolve_tag);
+                let span_mark = tag_mark(&tag, func_name.is_some(), mark);
                 self.doc_stack.push((
                     AstNode::Object(ObjectNode {
                         entries: Vec::new(),
@@ -445,7 +458,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     func_name,
                 ));
                 self.pending_key_stack.push(None);
-                self.mark_stack.push(mark);
+                self.mark_stack.push(span_mark);
                 self.anchor_stack.push(anchor_id);
             }
             Event::MappingEnd => {
@@ -457,9 +470,16 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 // Update end position
                 if let AstNode::Object(obj) = &mut node {
                     obj.span.end = marker_to_pos(mark);
-                    // Fix span start to use first key position (more accurate than MappingStart)
-                    if let Some(first_entry) = obj.entries.first() {
-                        obj.span.start = first_entry.key_span.start;
+                    // A block mapping starts at its first key, which is where
+                    // the event marker already points. A flow mapping starts at
+                    // its "{", and a tagged one at its tag, both of which come
+                    // first, so take whichever is earlier.
+                    if let Some(first) = obj.entries.first() {
+                        let key_start = first.key_span.start;
+                        let start = obj.span.start;
+                        if (key_start.line, key_start.column) < (start.line, start.column) {
+                            obj.span.start = key_start;
+                        }
                     }
                 }
                 // Check for CFN function (single-key mapping)
@@ -521,17 +541,8 @@ impl MarkedEventReceiver for CfnYamlLoader {
 
                 // Check for tag-based function
                 if let Some(func_name) = tag.as_ref().and_then(resolve_tag) {
-                    // Extend span backwards to cover the tag (e.g., "!Ref ")
-                    let tag_text = tag
-                        .as_ref()
-                        .map(|t| format!("!{} ", t.suffix))
-                        .unwrap_or_default();
-                    let func_start = marker_to_pos(mark);
                     let func_span = Span {
-                        start: Position {
-                            line: func_start.line,
-                            column: func_start.column.saturating_sub(tag_text.len() as u32),
-                        },
+                        start: marker_to_pos(tag_mark(&tag, true, mark)),
                         end: span.end,
                     };
                     let inner = AstNode::String(StringNode {
