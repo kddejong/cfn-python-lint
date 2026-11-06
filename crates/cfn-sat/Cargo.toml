@@ -1,0 +1,11 @@
+[package]
+name = "cfn-sat"
+version = "0.1.0"
+edition = "2021"
+license = "MIT-0"
+description = "CNF satisfiability for CloudFormation template conditions"
+
+[dependencies]
+
+[lints]
+workspace = true

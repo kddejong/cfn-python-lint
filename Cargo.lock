@@ -6,8 +6,13 @@ version = 4
 name = "cfn-lint-rs"
 version = "0.1.0"
 dependencies = [
+ "cfn-sat",
  "pyo3",
 ]
+
+[[package]]
+name = "cfn-sat"
+version = "0.1.0"
 
 [[package]]
 name = "heck"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cfn-lint-rs"]
+members = ["crates/cfn-lint-rs", "crates/cfn-sat"]
 
 [workspace.dependencies]
 indexmap = "2"
