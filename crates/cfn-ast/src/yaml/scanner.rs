@@ -1549,8 +1549,9 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         self.remove_simple_key()?;
         self.allow_simple_key();
 
-        self.tokens
-            .push_back(Token(self.mark, TokenType::BlockEntry));
+        // the token stands for the "-", so it carries the "-"'s position;
+        // self.mark has already moved past it and its following space
+        self.tokens.push_back(Token(mark, TokenType::BlockEntry));
 
         Ok(())
     }
