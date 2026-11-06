@@ -110,6 +110,9 @@ pub struct Parser<T> {
     token: Option<Token>,
     current: Option<(Event, Marker)>,
     anchors: HashMap<String, usize>,
+    /// Reverse of `anchors`: an alias event carries only an id, but callers
+    /// reporting on aliases need the name the user wrote.
+    anchor_names: HashMap<usize, String>,
     anchor_id: usize,
     /// The tag directives (`%TAG`) the parser has encountered.
     ///
@@ -229,6 +232,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
             current: None,
 
             anchors: HashMap::new(),
+            anchor_names: HashMap::new(),
             // valid anchor_id starts from 1
             anchor_id: 1,
             tags: HashMap::new(),
@@ -666,8 +670,15 @@ impl<T: Iterator<Item = char>> Parser<T> {
         // }
         let new_id = self.anchor_id;
         self.anchor_id += 1;
+        self.anchor_names.insert(new_id, name.clone());
         self.anchors.insert(name, new_id);
         new_id
+    }
+
+    /// The name of the anchor an alias event refers to. Ids are never reused,
+    /// so this outlives the per-document anchor table.
+    pub fn anchor_name(&self, id: usize) -> Option<&str> {
+        self.anchor_names.get(&id).map(String::as_str)
     }
 
     fn parse_node(&mut self, block: bool, indentless_sequence: bool) -> ParseResult {
