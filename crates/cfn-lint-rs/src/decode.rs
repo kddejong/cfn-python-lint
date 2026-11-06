@@ -55,7 +55,7 @@ pub(crate) fn materialize<'py>(
                 inner.set_item(key, materialize(py, n, &e.value)?)?;
             }
             let (s, e) = n.marks(o.span)?;
-            n.dict_node.call1((inner, s, e))
+            n.dict_node.call1((inner, s, e, o.using_merge))
         }
         AstNode::Array(a) => {
             let items = PyList::empty(py);
