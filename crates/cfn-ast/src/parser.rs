@@ -177,37 +177,24 @@ fn marker_to_pos(m: Marker) -> Position {
     }
 }
 
-const YAML_TAG_MAP: &[(&str, &str)] = &[
-    ("!Ref", "Ref"),
-    ("!Sub", "Fn::Sub"),
-    ("!GetAtt", "Fn::GetAtt"),
-    ("!If", "Fn::If"),
-    ("!Join", "Fn::Join"),
-    ("!Select", "Fn::Select"),
-    ("!Split", "Fn::Split"),
-    ("!FindInMap", "Fn::FindInMap"),
-    ("!Base64", "Fn::Base64"),
-    ("!Cidr", "Fn::Cidr"),
-    ("!GetAZs", "Fn::GetAZs"),
-    ("!ImportValue", "Fn::ImportValue"),
-    ("!Condition", "Condition"),
-    ("!And", "Fn::And"),
-    ("!Or", "Fn::Or"),
-    ("!Not", "Fn::Not"),
-    ("!Equals", "Fn::Equals"),
-    ("!Transform", "Fn::Transform"),
-    ("!ToJsonString", "Fn::ToJsonString"),
-    ("!Length", "Fn::Length"),
-    ("!ForEach", "Fn::ForEach"),
-    ("!GetStackOutput", "Fn::GetStackOutput"),
-];
+/// Tags PyYAML leaves without the "Fn::" prefix.
+const UNCONVERTED_SUFFIXES: &[&str] = &["Ref", "Condition"];
+const FN_PREFIX: &str = "Fn::";
 
-fn resolve_tag(tag: &Tag) -> Option<&'static str> {
-    let tag_str = format!("!{}", tag.suffix);
-    YAML_TAG_MAP
-        .iter()
-        .find(|(k, _)| *k == tag_str)
-        .map(|(_, v)| *v)
+/// Resolve a shorthand tag the way PyYAML's multi-constructor for the "!"
+/// handle does: any `!Foo` is `Fn::Foo`, bar the two written without a prefix.
+/// An allowlist would silently drop both a Rules-section function and a
+/// misspelled one, and cfn-lint reports the misspelling.
+fn resolve_tag(tag: &Tag) -> Option<String> {
+    // "!!str" resolves to a YAML type and a lone "!" is a non-specific tag;
+    // only the local "!" handle introduces a function
+    if tag.handle != "!" || tag.suffix.is_empty() {
+        return None;
+    }
+    if UNCONVERTED_SUFFIXES.contains(&tag.suffix.as_str()) {
+        return Some(tag.suffix.clone());
+    }
+    Some(format!("{FN_PREFIX}{}", tag.suffix))
 }
 
 /// Pending key info while parsing a YAML mapping.
@@ -324,7 +311,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 }
             }
             Event::SequenceStart(anchor_id, tag) => {
-                let func_name = tag.as_ref().and_then(resolve_tag).map(String::from);
+                let func_name = tag.as_ref().and_then(resolve_tag);
                 self.doc_stack.push((
                     AstNode::Array(ArrayNode {
                         elements: Vec::new(),
@@ -365,7 +352,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 self.insert_node(node);
             }
             Event::MappingStart(anchor_id, tag) => {
-                let func_name = tag.as_ref().and_then(resolve_tag).map(String::from);
+                let func_name = tag.as_ref().and_then(resolve_tag);
                 self.doc_stack.push((
                     AstNode::Object(ObjectNode {
                         entries: Vec::new(),
@@ -1070,6 +1057,59 @@ mod tests {
         match ast {
             AstNode::Object(o) => o,
             other => panic!("expected object, got {other:?}"),
+        }
+    }
+
+    fn function_at<'a>(ast: &'a AstNode, key: &str) -> Option<&'a FunctionNode> {
+        match ast {
+            AstNode::Object(o) => match o.get(key) {
+                Some(AstNode::Function(f)) => Some(f),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Any "!Foo" is "Fn::Foo", which is what PyYAML's multi-constructor does.
+    #[test]
+    fn test_shorthand_tags_take_the_fn_prefix() {
+        for (src, want) in [
+            ("k: !Contains [a, b]\n", "Fn::Contains"),
+            ("k: !EachMemberIn [a, b]\n", "Fn::EachMemberIn"),
+            ("k: !RefAll x\n", "Fn::RefAll"),
+            ("k: !ValueOf [a, b]\n", "Fn::ValueOf"),
+            ("k: !ValueOfAll [a, b]\n", "Fn::ValueOfAll"),
+            ("k: !EachMemberEquals [a, b]\n", "Fn::EachMemberEquals"),
+            ("k: !Sub x\n", "Fn::Sub"),
+            // a function we have never heard of still keeps its name, which is
+            // how a misspelling reaches the rule that reports it
+            ("k: !Reff Foo\n", "Fn::Reff"),
+            ("k: !TotallyMadeUp Foo\n", "Fn::TotallyMadeUp"),
+        ] {
+            let ast = parse_yaml(src).expect("parses");
+            let f = function_at(&ast, "k").unwrap_or_else(|| panic!("{src} should be a function"));
+            assert_eq!(f.name, want, "{src}");
+        }
+    }
+
+    #[test]
+    fn test_ref_and_condition_keep_their_bare_names() {
+        for (src, want) in [("k: !Ref Foo\n", "Ref"), ("k: !Condition C\n", "Condition")] {
+            let ast = parse_yaml(src).expect("parses");
+            let f = function_at(&ast, "k").unwrap_or_else(|| panic!("{src} should be a function"));
+            assert_eq!(f.name, want, "{src}");
+        }
+    }
+
+    /// Neither a YAML type tag nor a non-specific tag introduces a function.
+    #[test]
+    fn test_non_function_tags_are_left_alone() {
+        for src in ["k: !!str 5\n", "k: !!int \"5\"\n", "k: ! \"Ref\"\n"] {
+            let ast = parse_yaml(src).expect("parses");
+            assert!(
+                function_at(&ast, "k").is_none(),
+                "{src} should not become a function"
+            );
         }
     }
 
