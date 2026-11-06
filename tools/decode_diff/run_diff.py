@@ -14,8 +14,9 @@ import sys
 import warnings
 from collections import Counter
 
-import cfn_decode_rs
 from compare import canonical, diff, load
+
+from cfnlint import _cfn_lint_rs as cfn_decode_rs
 
 warnings.filterwarnings("ignore")
 
