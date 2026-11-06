@@ -128,10 +128,23 @@ pub struct StringNode {
     pub span: Span,
 }
 
+/// How an integer was written, so it can be rebuilt exactly. Python integers
+/// are arbitrary precision and f64 is not, so the digits are what survive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntRepr {
+    /// Digits with any separators and base prefix removed.
+    pub digits: String,
+    pub radix: u32,
+    pub negative: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct NumberNode {
     pub value: f64,
     pub span: Span,
+    /// Set when the source wrote an integer. None means a float was written,
+    /// which `value` already holds exactly.
+    pub int_repr: Option<IntRepr>,
 }
 
 #[derive(Debug, Clone)]

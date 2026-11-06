@@ -41,6 +41,26 @@ impl<'py> Nodes<'py> {
     }
 }
 
+/// A number as Python sees it: an integer built from its digits, because a
+/// Python int has no width limit, or the float that was written.
+pub(crate) fn number_to_python<'py>(
+    py: Python<'py>,
+    num: &cfn_ast::node::NumberNode,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Some(repr) = &num.int_repr else {
+        return Ok(num.value.into_pyobject(py)?.into_any());
+    };
+    let value = py
+        .import("builtins")?
+        .getattr("int")?
+        .call1((repr.digits.as_str(), repr.radix))?;
+    if repr.negative {
+        value.neg()
+    } else {
+        Ok(value)
+    }
+}
+
 pub(crate) fn materialize<'py>(
     py: Python<'py>,
     n: &Nodes<'py>,
@@ -71,13 +91,7 @@ pub(crate) fn materialize<'py>(
         }
         // Numbers, bools and null carry no marks today -- matching, for now, so
         // the differential test isolates real differences.
-        AstNode::Number(num) => {
-            if num.value.fract() == 0.0 && num.value.abs() < 9.007_199_254_740_992e15 {
-                Ok((num.value as i64).into_pyobject(py)?.into_any())
-            } else {
-                Ok(num.value.into_pyobject(py)?.into_any())
-            }
-        }
+        AstNode::Number(num) => number_to_python(py, num),
         AstNode::Bool(b) => Ok(b
             .value
             .into_pyobject(py)

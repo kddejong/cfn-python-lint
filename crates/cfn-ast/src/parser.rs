@@ -126,12 +126,13 @@ fn resolve_yaml11_bool(value: &str) -> Option<bool> {
 }
 
 /// Byte offset → line/column converter for JSON spans.
-struct LineIndex {
+struct LineIndex<'a> {
     line_starts: Vec<usize>,
+    text: &'a str,
 }
 
-impl LineIndex {
-    fn new(text: &str) -> Self {
+impl<'a> LineIndex<'a> {
+    fn new(text: &'a str) -> Self {
         let mut starts = vec![0];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {
@@ -140,6 +141,7 @@ impl LineIndex {
         }
         Self {
             line_starts: starts,
+            text,
         }
     }
 
@@ -493,8 +495,12 @@ impl MarkedEventReceiver for CfnYamlLoader {
                         }
                         "~" | "null" | "Null" | "NULL" | "" => AstNode::Null(NullNode { span }),
                         _ => {
-                            if let Ok(n) = value.parse::<f64>() {
-                                AstNode::Number(NumberNode { value: n, span })
+                            if let Some((n, int_repr)) = resolve_yaml11_number(&value) {
+                                AstNode::Number(NumberNode {
+                                    value: n,
+                                    span,
+                                    int_repr,
+                                })
                             } else {
                                 AstNode::String(StringNode { value, span })
                             }
@@ -816,7 +822,7 @@ fn merge_entry_into_parent(root: &mut ObjectNode, entry: ObjectEntry, indent: us
 
 use json_spanned_value::spanned;
 
-fn convert_json_spanned(value: &spanned::Value, idx: &LineIndex) -> AstNode {
+fn convert_json_spanned(value: &spanned::Value, idx: &LineIndex<'_>) -> AstNode {
     let span = idx.span(value.start()..value.end());
 
     match value.get_ref() {
@@ -867,10 +873,42 @@ fn convert_json_spanned(value: &spanned::Value, idx: &LineIndex) -> AstNode {
             value: s.clone(),
             span,
         }),
-        json_spanned_value::Value::Number(n) => AstNode::Number(NumberNode {
-            value: n.as_f64().unwrap_or(0.0),
-            span,
-        }),
+        json_spanned_value::Value::Number(n) => {
+            // JSON writes an integer without a dot or exponent, which is also
+            // how serde_json distinguishes them
+            let int_repr = n
+                .as_i64()
+                .map(|i| IntRepr {
+                    digits: i.unsigned_abs().to_string(),
+                    radix: 10,
+                    negative: i < 0,
+                })
+                .or_else(|| {
+                    n.as_u64().map(|u| IntRepr {
+                        digits: u.to_string(),
+                        radix: 10,
+                        negative: false,
+                    })
+                })
+                .or_else(|| {
+                    // beyond u64 serde_json yields an f64, so read the digits
+                    // the source actually wrote
+                    let text = idx.text.get(value.start()..value.end())?.trim();
+                    let (negative, body, _) = split_sign(text);
+                    (!body.is_empty() && body.bytes().all(|b| b.is_ascii_digit())).then(|| {
+                        IntRepr {
+                            digits: body.to_string(),
+                            radix: 10,
+                            negative,
+                        }
+                    })
+                });
+            AstNode::Number(NumberNode {
+                value: n.as_f64().unwrap_or(0.0),
+                span,
+                int_repr,
+            })
+        }
         json_spanned_value::Value::Bool(b) => AstNode::Bool(BoolNode { value: *b, span }),
         json_spanned_value::Value::Null => AstNode::Null(NullNode { span }),
     }
@@ -1033,6 +1071,85 @@ mod tests {
             AstNode::Object(o) => o,
             other => panic!("expected object, got {other:?}"),
         }
+    }
+
+    /// Each case is what PyYAML's YAML 1.1 resolver produces.
+    #[test]
+    fn test_yaml11_number_resolution() {
+        let int_cases = [
+            ("1", 1.0),
+            ("0", 0.0),
+            ("+7", 7.0),
+            ("-3", -3.0),
+            ("010", 8.0),
+            ("0644", 420.0),
+            ("0x10", 16.0),
+            ("0b101", 5.0),
+            ("1_000", 1000.0),
+            ("1:30", 90.0),
+            ("-1:30", -90.0),
+        ];
+        for (src, want) in int_cases {
+            let (value, repr) = resolve_yaml11_number(src)
+                .unwrap_or_else(|| panic!("{src} should resolve as a number"));
+            assert!(repr.is_some(), "{src} should resolve as an integer");
+            assert_eq!(value, want, "{src}");
+        }
+
+        let float_cases = [
+            ("1.0", 1.0),
+            ("1.", 1.0),
+            (".5", 0.5),
+            ("1.5e-3", 0.0015),
+            ("1.0e+3", 1000.0),
+            ("1_000.5", 1000.5),
+            ("1:30.5", 90.5),
+        ];
+        for (src, want) in float_cases {
+            let (value, repr) = resolve_yaml11_number(src)
+                .unwrap_or_else(|| panic!("{src} should resolve as a number"));
+            assert!(repr.is_none(), "{src} should resolve as a float");
+            assert_eq!(value, want, "{src}");
+        }
+
+        assert_eq!(
+            resolve_yaml11_number(".inf").map(|r| r.0),
+            Some(f64::INFINITY)
+        );
+        assert_eq!(
+            resolve_yaml11_number("-.inf").map(|r| r.0),
+            Some(f64::NEG_INFINITY)
+        );
+        assert!(resolve_yaml11_number(".nan").is_some_and(|r| r.0.is_nan()));
+    }
+
+    /// PyYAML leaves these as strings, and so must we.
+    #[test]
+    fn test_scalars_that_are_not_numbers() {
+        for src in [
+            "1e3",   // the float branch needs a dot
+            "1e+3",  // and a dot, even with a signed exponent
+            "1.0e3", // the exponent sign is mandatory
+            "08",    // not octal, not decimal
+            "0o10",  // YAML 1.1 has no 0o prefix
+            "0X1f",  // the hex prefix is lowercase only
+            "-.5",   // the leading-dot branch takes no sign
+            "+.5", "nan", "inf", "", "1.2.3", "1:60", "abc", "-", "0x",
+        ] {
+            assert!(
+                resolve_yaml11_number(src).is_none(),
+                "{src:?} should not resolve as a number"
+            );
+        }
+    }
+
+    #[test]
+    fn test_integer_digits_survive_f64() {
+        let (_, repr) = resolve_yaml11_number("123456789012345678901234567890").expect("number");
+        let repr = repr.expect("an integer");
+        assert_eq!(repr.digits, "123456789012345678901234567890");
+        assert_eq!(repr.radix, 10);
+        assert!(!repr.negative);
     }
 
     #[test]
@@ -1472,4 +1589,210 @@ fn test_func_spans() {
         "string span={}:{}-{}:{}",
         s.start.line, s.start.column, s.end.line, s.end.column
     );
+}
+
+/// Split an optional sign, returning (negative, rest). Rest may be empty.
+fn split_sign(value: &str) -> (bool, &str, bool) {
+    match value.strip_prefix('-') {
+        Some(rest) => (true, rest, true),
+        None => match value.strip_prefix('+') {
+            Some(rest) => (false, rest, true),
+            None => (false, value, false),
+        },
+    }
+}
+
+/// Digits valid in `radix`, with YAML's `_` separators removed. None unless at
+/// least one digit is present and every character is a digit or a separator.
+fn digits_in(body: &str, radix: u32) -> Option<String> {
+    let mut digits = String::with_capacity(body.len());
+    for c in body.chars() {
+        if c == '_' {
+            continue;
+        }
+        if !c.is_digit(radix) {
+            return None;
+        }
+        digits.push(c);
+    }
+    (!digits.is_empty()).then_some(digits)
+}
+
+/// A YAML 1.1 sexagesimal value: `1:30` is 90.
+fn sexagesimal(body: &str, first_may_be_zero: bool) -> Option<i128> {
+    let mut parts = body.split(':');
+    let first = parts.next()?;
+    if !first_may_be_zero && first.starts_with('0') {
+        return None;
+    }
+    let mut acc: i128 = digits_in(first, 10)?.parse().ok()?;
+    let mut count = 0;
+    for part in parts {
+        // each later part is [0-5]?[0-9]
+        if part.is_empty() || part.len() > 2 || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if part.len() == 2 && !('0'..='5').contains(&part.as_bytes()[0].into()) {
+            return None;
+        }
+        acc = acc.checked_mul(60)?.checked_add(part.parse().ok()?)?;
+        count += 1;
+    }
+    (count > 0).then_some(acc)
+}
+
+/// Resolve a plain scalar as a YAML 1.1 integer, as PyYAML's resolver does.
+fn resolve_yaml11_int(value: &str) -> Option<IntRepr> {
+    let (negative, body, _) = split_sign(value);
+    if let Some(rest) = body.strip_prefix("0b") {
+        return digits_in(rest, 2).map(|digits| IntRepr {
+            digits,
+            radix: 2,
+            negative,
+        });
+    }
+    // lowercase only: PyYAML does not match "0X1f"
+    if let Some(rest) = body.strip_prefix("0x") {
+        return digits_in(rest, 16).map(|digits| IntRepr {
+            digits,
+            radix: 16,
+            negative,
+        });
+    }
+    if body == "0" {
+        return Some(IntRepr {
+            digits: "0".to_string(),
+            radix: 10,
+            negative,
+        });
+    }
+    if let Some(rest) = body.strip_prefix('0') {
+        return digits_in(rest, 8).map(|digits| IntRepr {
+            digits,
+            radix: 8,
+            negative,
+        });
+    }
+    if body.contains(':') {
+        return sexagesimal(body, false).map(|v| IntRepr {
+            digits: v.to_string(),
+            radix: 10,
+            negative,
+        });
+    }
+    if body.starts_with(|c: char| c.is_ascii_digit() && c != '0') {
+        return digits_in(body, 10).map(|digits| IntRepr {
+            digits,
+            radix: 10,
+            negative,
+        });
+    }
+    None
+}
+
+/// A mantissa with a dot and an optional signed exponent. `leading_dot` allows
+/// the sign-less `.5` form, whose regex branch takes no sign.
+fn float_decimal(body: &str, leading_dot: bool) -> Option<f64> {
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(i) => {
+            let (m, e) = body.split_at(i);
+            let e = &e[1..];
+            // the exponent sign is mandatory, which is why "1.0e3" is a string
+            let (_, digits, signed) = split_sign(e);
+            if !signed || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            (m, Some(e))
+        }
+        None => (body, None),
+    };
+    let (int_part, frac_part) = mantissa.split_once('.')?;
+    if frac_part.contains('.') {
+        return None;
+    }
+    let int_digits = if int_part.is_empty() {
+        if !leading_dot {
+            return None;
+        }
+        // ".5": at least one digit must follow the dot
+        digits_in(frac_part, 10)?;
+        String::new()
+    } else {
+        if !int_part.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        digits_in(int_part, 10)?
+    };
+    let frac_digits: String = frac_part.chars().filter(|&c| c != '_').collect();
+    if !frac_digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut cleaned = String::new();
+    cleaned.push_str(if int_digits.is_empty() {
+        "0"
+    } else {
+        &int_digits
+    });
+    cleaned.push('.');
+    cleaned.push_str(if frac_digits.is_empty() {
+        "0"
+    } else {
+        &frac_digits
+    });
+    if let Some(e) = exponent {
+        cleaned.push('e');
+        cleaned.push_str(e);
+    }
+    cleaned.parse().ok()
+}
+
+/// Resolve a plain scalar as a YAML 1.1 float, as PyYAML's resolver does.
+fn resolve_yaml11_float(value: &str) -> Option<f64> {
+    if matches!(value, ".nan" | ".NaN" | ".NAN") {
+        return Some(f64::NAN);
+    }
+    let (negative, body, signed) = split_sign(value);
+    if matches!(body, ".inf" | ".Inf" | ".INF") {
+        return Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if body.contains(':') {
+        let (sexa, frac) = body.split_once('.')?;
+        let whole = sexagesimal(sexa, true)? as f64;
+        let frac: f64 = if frac.is_empty() {
+            0.0
+        } else {
+            format!("0.{}", digits_in(frac, 10)?).parse().ok()?
+        };
+        let magnitude = whole + frac;
+        return Some(if negative { -magnitude } else { magnitude });
+    }
+    // the sign-less ".5" branch is unavailable once a sign was written
+    let magnitude = float_decimal(body, !signed)?;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// Resolve a plain scalar as a number, preferring the integer reading.
+/// None means the scalar is not a number, so it stays a string.
+fn resolve_yaml11_number(value: &str) -> Option<(f64, Option<IntRepr>)> {
+    if let Some(repr) = resolve_yaml11_int(value) {
+        let magnitude = int_magnitude_as_f64(&repr.digits, repr.radix);
+        let value = if repr.negative { -magnitude } else { magnitude };
+        return Some((value, Some(repr)));
+    }
+    resolve_yaml11_float(value).map(|f| (f, None))
+}
+
+/// Best-effort f64 for an integer's digits. Lossy above 2^53, which is why
+/// `int_repr` carries the digits: that is the exact value.
+fn int_magnitude_as_f64(digits: &str, radix: u32) -> f64 {
+    if radix == 10 {
+        return digits.parse().unwrap_or(f64::INFINITY);
+    }
+    digits.chars().fold(0.0f64, |acc, c| {
+        acc * radix as f64 + c.to_digit(radix).unwrap_or(0) as f64
+    })
 }
