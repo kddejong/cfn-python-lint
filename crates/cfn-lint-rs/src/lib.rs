@@ -5,6 +5,7 @@
 
 mod ast;
 mod decode;
+mod sat;
 
 use pyo3::prelude::*;
 
@@ -20,5 +21,6 @@ fn _cfn_lint_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     ast::register(m)?;
     decode::register(m)?;
+    sat::register(m)?;
     Ok(())
 }
