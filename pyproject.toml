@@ -21,6 +21,10 @@ path = "crates/cfn-lint-rs/Cargo.toml"
 binding = "PyO3"
 py-limited-api = true
 optional = true
+# setuptools-rust follows the build command, so `pip install -e .` would build
+# debug: measured 4x slower than release on the same workload, which makes any
+# local benchmark meaningless. Always build release.
+debug = false
 
 [tool.setuptools.packages.find]
 where = ["src"]
