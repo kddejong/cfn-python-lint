@@ -3,6 +3,8 @@ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 SPDX-License-Identifier: MIT-0
 """
 
+import logging
+
 import pytest
 
 import cfnlint.accel as accel
@@ -71,3 +73,28 @@ def test_sat_solve_rejects_bad_input():
     assert sat_solve([[1, -1]]) is True
     with pytest.raises(ValueError):
         sat_solve([[0]])
+
+
+def _pigeonhole(pigeons, holes):
+    """Unsatisfiable, and expensive enough to prove that the budget runs out"""
+    clauses = [[i * holes + j + 1 for j in range(holes)] for i in range(pigeons)]
+    for j in range(holes):
+        for a in range(pigeons):
+            for b in range(a + 1, pigeons):
+                clauses.append([-(a * holes + j + 1), -(b * holes + j + 1)])
+    return clauses
+
+
+def test_exhausting_the_budget_reports_unsatisfiable_and_says_so(caplog):
+    """A caller prunes rather than validating a scenario it cannot rule out"""
+    solver = CnfSolver(_pigeonhole(12, 11))
+    with caplog.at_level(logging.WARNING, logger="cfnlint.conditions"):
+        assert solver.is_satisfiable() is False
+    assert "gave up" in caplog.text
+    assert "treated as unsatisfiable" in caplog.text
+
+
+def test_an_easy_formula_says_nothing(caplog):
+    with caplog.at_level(logging.WARNING, logger="cfnlint.conditions"):
+        assert CnfSolver([[1, 2], [-1, -2]]).is_satisfiable() is True
+    assert caplog.text == ""

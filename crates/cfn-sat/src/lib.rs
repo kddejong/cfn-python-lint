@@ -68,8 +68,16 @@ impl CnfFormula {
 
     /// Check if the formula is satisfiable using DPLL.
     pub fn is_satisfiable(&self) -> bool {
+        self.decide().satisfiable
+    }
+
+    /// The answer together with whether the search was cut short.
+    pub fn decide(&self) -> Decision {
         if self.clauses.is_empty() {
-            return true;
+            return Decision {
+                satisfiable: true,
+                exhausted: false,
+            };
         }
         dpll(&self.clauses, self.num_vars)
     }
@@ -224,6 +232,11 @@ impl Solver {
 
     /// Decide the formula with each assumption held as a unit clause for this query only.
     pub fn is_satisfiable(&self, assumptions: &[i64]) -> Result<bool, ZeroLiteral> {
+        self.decide(assumptions).map(|d| d.satisfiable)
+    }
+
+    /// The answer together with whether the search was cut short.
+    pub fn decide(&self, assumptions: &[i64]) -> Result<Decision, ZeroLiteral> {
         if assumptions.contains(&0) {
             return Err(ZeroLiteral);
         }
@@ -238,7 +251,12 @@ impl Solver {
                 None => unbound.entry(var).or_default(),
             };
             match *slot {
-                Some(current) if current != value => return Ok(false),
+                Some(current) if current != value => {
+                    return Ok(Decision {
+                        satisfiable: false,
+                        exhausted: false,
+                    })
+                }
                 _ => *slot = Some(value),
             }
         }
@@ -259,20 +277,36 @@ fn fresh(num_vars: &mut usize) -> usize {
 }
 
 /// Maximum number of DPLL decisions (branching steps) before the solver bails.
-/// A pathological formula has 2^N worst-case behavior; once the budget is
-/// exhausted we conservatively report the formula satisfiable so callers never
-/// prune a scenario they cannot actually rule out.
-const DPLL_DECISION_BUDGET: usize = 100_000;
+/// A pathological formula has 2^N worst-case behavior. On exhaustion the
+/// formula is reported unsatisfiable, so a caller prunes the scenario rather
+/// than validating one it cannot rule out: in cfn-lint a reported error that
+/// turns out to be unreachable is worse than a missed one. `Decision` carries
+/// the exhaustion so a caller can say so rather than trust the answer.
+pub const DPLL_DECISION_BUDGET: usize = 100_000;
+
+/// A satisfiability answer, and whether the search ran out of budget reaching
+/// it. An exhausted answer is unsatisfiable by construction, not by proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    pub satisfiable: bool,
+    pub exhausted: bool,
+}
 
 /// DPLL SAT solver.
-fn dpll(clauses: &[Vec<(usize, bool)>], num_vars: usize) -> bool {
+fn dpll(clauses: &[Vec<(usize, bool)>], num_vars: usize) -> Decision {
     dpll_from(clauses, vec![None; num_vars])
 }
 
 /// DPLL starting from a partial assignment.
-fn dpll_from(clauses: &[Vec<(usize, bool)>], mut assignment: Vec<Option<bool>>) -> bool {
+fn dpll_from(clauses: &[Vec<(usize, bool)>], mut assignment: Vec<Option<bool>>) -> Decision {
     let mut budget = DPLL_DECISION_BUDGET;
-    dpll_inner(clauses, &mut assignment, &mut budget)
+    let satisfiable = dpll_inner(clauses, &mut assignment, &mut budget);
+    Decision {
+        // the budget is spent only by reaching zero, so zero means we stopped
+        // searching rather than finished
+        exhausted: budget == 0,
+        satisfiable: satisfiable && budget > 0,
+    }
 }
 
 fn dpll_inner(
@@ -365,10 +399,10 @@ fn dpll_inner(
         None => return false,
     };
 
-    // Budget exhausted: bail out conservatively. Reporting "satisfiable" is the
-    // safe direction — it never lets a caller discard a scenario incorrectly.
+    // Budget exhausted: stop searching. dpll_from turns this into an
+    // unsatisfiable answer flagged as exhausted.
     if *budget == 0 {
-        return true;
+        return false;
     }
     *budget -= 1;
 
@@ -545,8 +579,8 @@ mod tests {
             cnf.is_satisfiable()
         });
         assert!(
-            sat,
-            "budget exhaustion should conservatively report satisfiable"
+            !sat,
+            "budget exhaustion should report unsatisfiable, so a caller prunes"
         );
     }
 
