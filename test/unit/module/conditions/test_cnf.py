@@ -103,7 +103,7 @@ def test_and_or_not_are_boolean_functions():
         (lambda a, b: Equivalent(a, b), [{-1, 2}, {-2, 1}]),
         (lambda a, b: Implies(a, b), [{-1, 2}]),
         (lambda a, b: Not(Implies(a, b)), [{1}, {-2}]),
-        (lambda a, b: BooleanFalse(), [{0}]),
+        (lambda a, b: BooleanFalse(), [set()]),
     ],
 )
 def test_encodes_to_dimacs(build, clauses):
@@ -125,8 +125,9 @@ def test_true_adds_no_clause():
 def test_false_is_unsatisfiable():
     cnf = EncodedCNF()
     cnf.add_prop(BooleanFalse())
-    # the 0 literal, which the native solver treats as an empty clause
-    assert cnf.data == [{0}]
+    # the empty clause. sympy writes a literal 0, which is not a DIMACS
+    # literal -- 0 terminates a clause -- and the native solver refuses it
+    assert cnf.data == [set()]
 
 
 def test_copy_is_independent():

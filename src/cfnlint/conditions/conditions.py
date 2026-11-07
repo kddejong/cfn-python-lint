@@ -11,11 +11,16 @@ import traceback
 from functools import lru_cache
 from typing import Any, Iterator, Set, Tuple
 
-from sympy import And, Implies, Not, Symbol
-from sympy.assumptions.cnf import EncodedCNF
-from sympy.logic.boolalg import BooleanFalse, BooleanTrue
-from sympy.logic.inference import satisfiable
-
+from cfnlint.conditions._cnf import (
+    And,
+    BooleanFalse,
+    BooleanTrue,
+    EncodedCNF,
+    Implies,
+    Not,
+    Symbol,
+    decide,
+)
 from cfnlint.conditions._condition import ConditionNamed
 from cfnlint.conditions._equals import Equal, EqualParameter
 from cfnlint.conditions._errors import UnknownSatisfisfaction
@@ -30,35 +35,9 @@ _UNSET = object()
 _native_solver: Any = _UNSET
 
 
-def _solver_class() -> Any:
-    """The native CnfSolver, looked up once. None when it is unavailable.
-
-    Imported inside the function so cfnlint.accel stays out of this module's
-    import graph: pulling it in at module level changes how the cfnlint
-    package namespace resolves elsewhere.
-    """
-    global _native_solver
-    if _native_solver is _UNSET:
-        from cfnlint.accel import get
-
-        _native_solver = get("CnfSolver")
-    return _native_solver
-
-
-def _satisfiable(cnf: EncodedCNF, **kwargs: Any) -> bool:
-    """Decide an encoded formula, natively when the extension is present.
-
-    EncodedCNF.data is already DIMACS, a list of sets of signed 1-based
-    integers, so nothing has to be translated. Every caller here uses the
-    answer as a truth value, so a bool is enough where sympy returns a model.
-    """
-    solver = _solver_class()
-    if solver is not None:
-        try:
-            return bool(solver(cnf.data).is_satisfiable())
-        except Exception:  # pragma: no cover - fall back to sympy
-            pass
-    return bool(satisfiable(cnf, **kwargs))
+def _satisfiable(cnf: EncodedCNF) -> bool:
+    """Decide an encoded formula with the native solver."""
+    return decide(cnf)
 
 
 class Conditions:
@@ -247,12 +226,15 @@ class Conditions:
                 if other_name != condition_name:
                     build_params[other_name] = other_sym
             cond_expr = self._conditions[condition_name].build_cnf(build_params)
-            add_equivalence(cnf, cond_sym, cond_expr)
+            if cond_expr is not None:
+                add_equivalence(cnf, cond_sym, cond_expr)
 
         equal_vars.update(cond_symbols)
 
         for rule in self._rules:
-            cnf.add_prop(rule.build_cnf(equal_vars))
+            rule_expr = rule.build_cnf(equal_vars)
+            if rule_expr is not None:
+                cnf.add_prop(rule_expr)
 
         return (cnf, equal_vars)
 
@@ -517,7 +499,7 @@ class Conditions:
     ) -> bool:
         if not conditions:
             if self._rules:
-                satisfied = _satisfiable(self._cnf, all_models=False)
+                satisfied = _satisfiable(self._cnf)
                 if satisfied is False:
                     return satisfied
                 return True
@@ -571,14 +553,14 @@ class Conditions:
 
         if at_least_one_param_found is False:
             if self._rules:
-                satisfied = _satisfiable(self._cnf, all_models=False)
+                satisfied = _satisfiable(self._cnf)
                 if satisfied is False:
                     return satisfied
                 return True
             else:
                 return True
 
-        satisfied = _satisfiable(cnf, all_models=False)
+        satisfied = _satisfiable(cnf)
         if satisfied is False:
             return satisfied
         return True

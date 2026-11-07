@@ -8,11 +8,19 @@ import itertools
 import json
 import unittest
 
-from sympy import And, Equivalent, Implies, Not, Or, Symbol, Xor
-from sympy.assumptions.cnf import EncodedCNF
-from sympy.logic.boolalg import BooleanFalse, BooleanFunction, BooleanTrue
-from sympy.logic.inference import satisfiable
-
+from cfnlint.conditions._cnf import (
+    And,
+    BooleanFalse,
+    BooleanFunction,
+    BooleanTrue,
+    EncodedCNF,
+    Equivalent,
+    Implies,
+    Not,
+    Or,
+    Symbol,
+    decide,
+)
 from cfnlint.conditions._utils import (
     ObjectEncoder,
     _cached_hash,
@@ -331,7 +339,6 @@ class TestAddEquivalence(unittest.TestCase):
             Not(And(Or(a, b), Not(c))),
             Implies(And(a, b), Or(c, d)),
             Equivalent(a, Or(b, c)),
-            Xor(a, b, c),
             And(Or(a, b), Or(a, b), c),
             BooleanTrue(),
             BooleanFalse(),
@@ -349,8 +356,8 @@ class TestAddEquivalence(unittest.TestCase):
                     expected.add_prop(pin)
                     actual.add_prop(pin)
                 self.assertEqual(
-                    bool(satisfiable(expected)),
-                    bool(satisfiable(actual)),
+                    bool(decide(expected)),
+                    bool(decide(actual)),
                     f"{expr} with {pins}",
                 )
 
@@ -396,28 +403,22 @@ class TestAddEquivalence(unittest.TestCase):
             for pin in pins:
                 expected.add_prop(pin)
                 actual.add_prop(pin)
-            self.assertEqual(bool(satisfiable(expected)), bool(satisfiable(actual)))
+            self.assertEqual(bool(decide(expected)), bool(decide(actual)))
 
-    def test_boolean_function_without_nnf_rewrite_is_a_literal(self):
-        """A BooleanFunction that to_nnf leaves unchanged is treated as an
-        opaque literal instead of recursing forever"""
+    def test_an_unsupported_node_is_refused(self):
+        """And/Or/Not are the whole expression language, so anything else is a
+        programming error rather than something to encode as an opaque
+        literal. sympy reached these through to_nnf; nothing builds one now."""
 
-        class Opaque(BooleanFunction):
-            pass
+        class Unsupported(BooleanFunction):
+            __slots__ = ()
 
         a, b, sym = Symbol("a"), Symbol("b"), Symbol("cond")
-        opaque = Opaque(a)
-        expr = And(opaque, b)
+        unsupported = object.__new__(Unsupported)
+        object.__setattr__(unsupported, "args", (a,))
         encoded = EncodedCNF()
-        add_equivalence(encoded, sym, expr)
-        for values in itertools.product([True, False], repeat=3):
-            pins = [s if v else Not(s) for s, v in zip([opaque, b, sym], values)]
-            actual = encoded.copy()
-            for pin in pins:
-                actual.add_prop(pin)
-            self.assertEqual(
-                bool(satisfiable(actual)), values[2] == (values[0] and values[1])
-            )
+        with self.assertRaises(TypeError):
+            add_equivalence(encoded, sym, And(unsupported, b))
 
 
 def _decode(cnf: EncodedCNF) -> list[frozenset]:

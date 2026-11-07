@@ -9,10 +9,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterator, TypeGuard
 
-from sympy import Not, Or, Symbol
-from sympy.assumptions.cnf import EncodedCNF
-from sympy.logic.inference import satisfiable
-
+from cfnlint.conditions._cnf import EncodedCNF, Not, Or, Symbol, decide
 from cfnlint.conditions._utils import add_equivalence, get_hash
 from cfnlint.context.conditions._condition import Condition
 from cfnlint.context.conditions._equals import Equal
@@ -254,7 +251,7 @@ class Conditions:
             if cls is not None:
                 try:
                     solver = cls(self._base_cnf.data)
-                except Exception:  # pragma: no cover - fall back to sympy
+                except Exception:  # pragma: no cover - use the pinned formula
                     solver = None
             self._native["solver"] = solver
         return self._native["solver"]
@@ -279,7 +276,9 @@ class Conditions:
             literals = self._assumptions(pins)
             if literals is not None:
                 return bool(solver.is_satisfiable(literals))
-        return bool(satisfiable(self._cnf_with(pins)))
+        # a pin whose symbol is absent from the base encoding cannot be an
+        # assumption, so decide the formula with that clause added instead
+        return decide(self._cnf_with(pins))
 
     @classmethod
     def create_from_instance(

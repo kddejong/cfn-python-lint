@@ -6,11 +6,9 @@ SPDX-License-Identifier: MIT-0
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
-from sympy import And, Implies, Symbol
-from sympy.logic.boolalg import BooleanFunction, BooleanTrue
-
+from cfnlint.conditions._cnf import And, Boolean, BooleanTrue, Implies
 from cfnlint.conditions._condition import (
     ConditionAnd,
     ConditionList,
@@ -54,7 +52,7 @@ class _Assertion:
         else:
             raise ValueError("Condition value must be an object of length 1")
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         if self._fn_equals:
             try:
                 return self._fn_equals.build_cnf(params)
@@ -85,7 +83,7 @@ class _Assertions:
             assert_ = assertion.get("Assert", {})
             self._assertions.append(_Assertion(assert_, all_conditions))
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         assertions = []
         for assertion in self._assertions:
             assertions.append(assertion.build_cnf(params))
@@ -133,12 +131,10 @@ class Rule:
             result.extend(self._assertions.equals)
         return result
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean | None:
         if self._assertions:
+            asserted = self._assertions.build_cnf(params)
             if self._condition:
-                return Implies(
-                    self._condition.build_cnf(params),
-                    self._assertions.build_cnf(params),
-                )
-            return self._assertions.build_cnf(params)
+                return Implies(self._condition.build_cnf(params), asserted)
+            return asserted
         return None

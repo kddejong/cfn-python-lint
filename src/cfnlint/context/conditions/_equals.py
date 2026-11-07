@@ -10,9 +10,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 from typing import Any
 
-from sympy import Symbol
-from sympy.logic.boolalg import BooleanFalse, BooleanTrue
-
+from cfnlint.conditions._cnf import BooleanFalse, BooleanTrue, Symbol
 from cfnlint.conditions._utils import equals_string, get_hash
 from cfnlint.helpers import is_function
 

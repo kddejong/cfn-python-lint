@@ -5,10 +5,12 @@ SPDX-License-Identifier: MIT-0
 
 from __future__ import annotations
 
+import itertools
 from typing import Any, Iterable, Union
 
 __all__ = [
     "Symbol",
+    "Dummy",
     "Not",
     "And",
     "Or",
@@ -23,9 +25,35 @@ __all__ = [
 
 
 class Boolean:
-    """Base of every node, so a rule can isinstance-check an expression."""
+    """Base of every node, so a rule can isinstance-check an expression.
+
+    Carries the operators sympy's Boolean defines, because cfn-lint builds
+    expressions with ``~a``, ``a & b`` and ``a | b`` as often as it calls the
+    constructors.
+    """
 
     __slots__ = ()
+
+    def __invert__(self) -> Any:
+        return Not(self)
+
+    def __and__(self, other: Any) -> Any:
+        return And(self, other)
+
+    def __rand__(self, other: Any) -> Any:
+        return And(other, self)
+
+    def __or__(self, other: Any) -> Any:
+        return Or(self, other)
+
+    def __ror__(self, other: Any) -> Any:
+        return Or(other, self)
+
+    def __rshift__(self, other: Any) -> Any:
+        return Implies(self, other)
+
+    def __lshift__(self, other: Any) -> Any:
+        return Implies(other, self)
 
 
 class BooleanFunction(Boolean):
@@ -59,6 +87,20 @@ class Symbol(Boolean):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Dummy(Symbol):
+    """A fresh variable, for a Tseitin auxiliary. Deliberately NOT interned:
+    two Dummies are distinct even when their names collide, and one becomes
+    collectable as soon as the formula holding it does."""
+
+    __slots__ = ()
+    _counter = itertools.count()
+
+    def __new__(cls, prefix: str = "cond") -> "Dummy":
+        self = object.__new__(cls)
+        object.__setattr__(self, "name", f"_{prefix}{next(cls._counter)}")
+        return self
 
 
 class _Constant(Boolean):
@@ -173,11 +215,11 @@ class Or(_NAry):
         return self
 
 
-def Implies(a: Boolean, b: Boolean) -> Any:
+def Implies(a: Boolean, b: Boolean) -> Boolean:
     return Or(Not(a), b)
 
 
-def Equivalent(a: Boolean, b: Boolean) -> Any:
+def Equivalent(a: Boolean, b: Boolean) -> Boolean:
     return And(Or(Not(a), b), Or(Not(b), a))
 
 
@@ -227,8 +269,8 @@ class EncodedCNF:
     """A DIMACS formula, carrying the same four members of sympy's EncodedCNF
     that cfn-lint uses: ``data``, ``encoding``, ``add_prop`` and ``copy``.
 
-    ``data`` is a list of sets of signed 1-based ints, and a literal ``0``
-    encodes False, both matching what the native solver already consumes.
+    ``data`` is a list of sets of signed 1-based ints, which is what the
+    native solver already consumes, and False is the empty clause.
     """
 
     __slots__ = ("data", "encoding")
@@ -240,6 +282,11 @@ class EncodedCNF:
     ) -> None:
         self.data: list[set[int]] = [] if data is None else data
         self.encoding: dict[Symbol, int] = {} if encoding is None else encoding
+
+    @property
+    def symbols(self) -> list[Symbol]:
+        """Every symbol seen, in the order they were encoded."""
+        return list(self.encoding)
 
     def copy(self) -> EncodedCNF:
         return EncodedCNF([set(c) for c in self.data], dict(self.encoding))
@@ -259,8 +306,10 @@ class EncodedCNF:
     def add_prop(self, prop: Boolean) -> None:
         for clause in _clauses(_nnf(prop)):
             if not clause:
-                # False: the 0 literal, which no assignment satisfies
-                self.data.append({0})
+                # False is the empty clause, which no assignment satisfies.
+                # sympy writes a literal 0 here, which is not a DIMACS literal
+                # at all -- 0 terminates a clause -- and the solver refuses it.
+                self.data.append(set())
                 continue
             self.data.append({self._literal(lit) for lit in clause})
 
@@ -273,3 +322,40 @@ class EncodedCNF:
 
 
 Expression = Union[Boolean, Symbol]
+
+# The solver class, looked up once. _UNSET distinguishes "not yet looked up"
+# from "looked up and absent", which a plain None cannot.
+_UNSET: Any = object()
+_solver_class: Any = _UNSET
+
+
+def solver_class() -> Any:
+    """The native CnfSolver, or None when the extension is missing.
+
+    Looked up inside the function on purpose: importing cfnlint.accel at
+    module level changes how the cfnlint package namespace resolves and
+    surfaces as mypy no-redef errors in the runner modules, which import a
+    function named decode from the package of the same name.
+    """
+    global _solver_class
+    if _solver_class is _UNSET:
+        from cfnlint.accel import get
+
+        _solver_class = get("CnfSolver")
+    return _solver_class
+
+
+def decide(cnf: EncodedCNF) -> bool:
+    """Whether ``cnf`` is satisfiable.
+
+    ``cnf.data`` is already DIMACS, so nothing is translated. Callers use the
+    answer as a truth value, so a bool is enough.
+    """
+    cls = solver_class()
+    if cls is None:
+        raise RuntimeError(
+            "cfn-lint's native extension is missing, so conditions cannot be "
+            "decided. Reinstall cfn-lint; a build without the extension is "
+            "not supported."
+        )
+    return bool(cls(cnf.data).is_satisfiable())
