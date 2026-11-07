@@ -73,8 +73,25 @@ pub(crate) fn materialize<'py>(
         AstNode::Object(o) => {
             let inner = PyDict::new(py);
             for e in &o.entries {
-                let (ks, ke) = n.marks(e.key_span)?;
-                let key = n.str_node.call1((e.key.as_str(), ks, ke))?;
+                let key = match &e.key_node {
+                    // construct_yaml_map wraps a string key, and leaves any
+                    // other scalar its own type with no marks. The type is
+                    // load-bearing: CloudFormation rejects a non-string
+                    // mapping key, and a rule catches it by the key failing a
+                    // string pattern, which a stringified key would pass.
+                    AstNode::String(_) => {
+                        let (ks, ke) = n.marks(e.key_span)?;
+                        n.str_node.call1((e.key.as_str(), ks, ke))?
+                    }
+                    AstNode::Null(_) => {
+                        return Err(PyValueError::new_err(format!(
+                            "Null key {:?} not supported (line {})",
+                            e.key,
+                            e.key_span.start.line + 1
+                        )))
+                    }
+                    other => materialize(py, n, other)?,
+                };
                 inner.set_item(key, materialize(py, n, &e.value)?)?;
             }
             let (s, e) = n.marks(o.span)?;
