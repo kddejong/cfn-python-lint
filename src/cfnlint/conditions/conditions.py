@@ -111,6 +111,41 @@ def _equal_true_values(
     return results
 
 
+_UNSET = object()
+_native_solver: Any = _UNSET
+
+
+def _solver_class() -> Any:
+    """The native CnfSolver, looked up once. None when it is unavailable.
+
+    Imported inside the function so cfnlint.accel stays out of this module's
+    import graph: pulling it in at module level changes how the cfnlint
+    package namespace resolves elsewhere.
+    """
+    global _native_solver
+    if _native_solver is _UNSET:
+        from cfnlint.accel import get
+
+        _native_solver = get("CnfSolver")
+    return _native_solver
+
+
+def _satisfiable(cnf: EncodedCNF, **kwargs: Any) -> bool:
+    """Decide an encoded formula, natively when the extension is present.
+
+    EncodedCNF.data is already DIMACS, a list of sets of signed 1-based
+    integers, so nothing has to be translated. Every caller here uses the
+    answer as a truth value, so a bool is enough where sympy returns a model.
+    """
+    solver = _solver_class()
+    if solver is not None:
+        try:
+            return bool(solver(cnf.data).is_satisfiable())
+        except Exception:  # pragma: no cover - fall back to sympy
+            pass
+    return bool(satisfiable(cnf, **kwargs))
+
+
 class Conditions:
     """Conditions provides the logic for relating individual condition together"""
 
@@ -538,7 +573,7 @@ class Conditions:
                         )
 
                 # if the scenario can be satisfied then return it
-                if satisfiable(cnf):
+                if _satisfiable(cnf):
                     yield {**params, **conditions_set}
 
                 scenarios_attempted += 1
@@ -594,7 +629,7 @@ class Conditions:
             )
             cnf.add_prop(Not(Implies(and_condition, implies_condition)))
 
-            results = satisfiable(cnf)
+            results = _satisfiable(cnf)
             if results:
                 return False
 
@@ -670,14 +705,14 @@ class Conditions:
         cnf_test.add_prop(
             self._conditions[condition_name].build_true_cnf(self._solver_params)
         )
-        if satisfiable(cnf_test):
+        if _satisfiable(cnf_test):
             results.append(True)
 
         cnf_test = cnf_region.copy()
         cnf_test.add_prop(
             self._conditions[condition_name].build_false_cnf(self._solver_params)
         )
-        if satisfiable(cnf_test):
+        if _satisfiable(cnf_test):
             results.append(False)
 
         return results
@@ -730,7 +765,7 @@ class Conditions:
         rule_props = self._rule_parameter_props(parameter_values)
         if not conditions and not rule_props:
             if self._rules:
-                satisfied = satisfiable(self._cnf, all_models=False)
+                satisfied = _satisfiable(self._cnf, all_models=False)
                 if satisfied is False:
                     return satisfied
                 return True
@@ -815,14 +850,14 @@ class Conditions:
 
         if at_least_one_param_found is False:
             if self._rules:
-                satisfied = satisfiable(self._cnf, all_models=False)
+                satisfied = _satisfiable(self._cnf, all_models=False)
                 if satisfied is False:
                     return satisfied
                 return True
             else:
                 return True
 
-        satisfied = satisfiable(cnf, all_models=False)
+        satisfied = _satisfiable(cnf, all_models=False)
         if satisfied is False:
             return satisfied
         return True
