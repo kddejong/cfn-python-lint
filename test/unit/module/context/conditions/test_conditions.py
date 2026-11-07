@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 import pytest
 from sympy import Not, Symbol
-from sympy.logic.inference import satisfiable
 
 from cfnlint.api import ManualArgs, lint
 from cfnlint.context import create_context_for_template
@@ -965,8 +964,10 @@ def test_each_set_of_pins_is_solved_once():
     cfn = Template(None, template(), regions=["us-east-1"])
     base = create_context_for_template(cfn).conditions
 
-    with patch(
-        "cfnlint.context.conditions._conditions.satisfiable", wraps=satisfiable
+    # Count the solve itself, not one implementation of it, so the invariant
+    # still holds when the formula is decided natively.
+    with patch.object(
+        Conditions, "_decide", autospec=True, side_effect=Conditions._decide
     ) as solver:
         first = base.evolve({"IsUsEast1": True})
         base.evolve({"IsUsEast1": True})
@@ -1056,8 +1057,8 @@ def test_solver_calls_do_not_grow_with_reused_conditions():
     many such resources there are (issue #4991)."""
     calls = []
     for alarms in (5, 20):
-        with patch(
-            "cfnlint.context.conditions._conditions.satisfiable", wraps=satisfiable
+        with patch.object(
+            Conditions, "_decide", autospec=True, side_effect=Conditions._decide
         ) as solver:
             matches = lint(
                 json.dumps(_alarms_reusing_conditions(alarms)),

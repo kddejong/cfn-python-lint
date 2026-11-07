@@ -213,6 +213,11 @@ class Conditions:
     _satisfiable: dict[frozenset[tuple[str, bool]], bool] = field(
         init=True, default_factory=dict, compare=False, repr=False
     )
+    # Holds the native solver built from _base_cnf, so it is built once and
+    # travels with the formula it answers for, exactly as _satisfiable does.
+    _native: dict[str, Any] = field(
+        init=True, default_factory=dict, compare=False, repr=False
+    )
     _max_scenarios: int = field(init=False, default=128)
     _max_pin_attempts: int = field(init=False, default=2048)
 
@@ -235,8 +240,46 @@ class Conditions:
 
     def _is_satisfiable(self, pins: frozenset[tuple[str, bool]]) -> bool:
         if pins not in self._satisfiable:
-            self._satisfiable[pins] = bool(satisfiable(self._cnf_with(pins)))
+            self._satisfiable[pins] = self._decide(pins)
         return self._satisfiable[pins]
+
+    def _solver(self) -> Any:
+        """The native solver for _base_cnf, or None when it is unavailable."""
+        if "solver" not in self._native:
+            # imported here so cfnlint.accel stays out of the module graph
+            from cfnlint.accel import get
+
+            cls = get("CnfSolver")
+            solver = None
+            if cls is not None:
+                try:
+                    solver = cls(self._base_cnf.data)
+                except Exception:  # pragma: no cover - fall back to sympy
+                    solver = None
+            self._native["solver"] = solver
+        return self._native["solver"]
+
+    def _assumptions(self, pins: frozenset[tuple[str, bool]]) -> list[int] | None:
+        """Each pin as a DIMACS literal, or None if one cannot be mapped."""
+        encoding = self._base_cnf.encoding
+        literals = []
+        for name, value in sorted(pins):
+            symbol = self._condition_symbols.get(name)
+            index = encoding.get(symbol) if symbol is not None else None
+            if index is None:
+                return None
+            literals.append(index if value else -index)
+        return literals
+
+    def _decide(self, pins: frozenset[tuple[str, bool]]) -> bool:
+        # A pin is a unit clause, so it can be an assumption against the
+        # formula already built rather than a copy of it with the clause added.
+        solver = self._solver()
+        if solver is not None:
+            literals = self._assumptions(pins)
+            if literals is not None:
+                return bool(solver.is_satisfiable(literals))
+        return bool(satisfiable(self._cnf_with(pins)))
 
     @classmethod
     def create_from_instance(
@@ -366,6 +409,7 @@ class Conditions:
             _hard_pins=frozenset(hard_pins),
             _condition_symbols=self._condition_symbols,
             _satisfiable=self._satisfiable,
+            _native=self._native,
         )
 
     def is_reachable(self, name: str, value: bool) -> bool:
