@@ -22,8 +22,8 @@ permissions:
   contents: read
 
 jobs:
-  # The extension is optional, so the build cannot tell us whether it worked.
-  # Prove both outcomes explicitly rather than trusting the exit code.
+  # The extension is required, so a broken toolchain fails the build. Verify the
+  # ARTIFACT anyway: a wheel can be abi3-tagged and still be wrong inside.
   rust:
     name: rust checks
     runs-on: ubuntu-latest
@@ -39,7 +39,7 @@ jobs:
       - run: cargo test --all
 
   no-toolchain:
-    name: installs without rust
+    name: fails loudly without rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -48,22 +48,24 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Install from source with no Rust on PATH
+      - name: A source install with no Rust must fail at build, not at import
         run: |
-          # the failure mode this guards: a source install on a machine with no
-          # toolchain must still produce a working cfn-lint
+          # the extension is required, so this must fail DURING the install with
+          # a message naming the toolchain -- never silently, and never later as
+          # an ImportError from inside a lint
           export PATH="$(echo "$PATH" | tr ':' '\n' | grep -vE 'cargo|rustup' | paste -sd:)"
           ! command -v cargo
           pip install --upgrade pip
-          pip install .
-      - name: cfn-lint works and reports the pure-Python path
-        run: |
-          cfn-lint --version
-          python -c "
-          from cfnlint import accel
-          assert not accel.is_available(), 'extension present but Rust was unavailable'
-          print(accel.build_info())
-          "
+          if pip install . >install.log 2>&1; then
+            echo "::error::install succeeded with no Rust; the extension is not required" >&2
+            exit 1
+          fi
+          if ! grep -qiE 'cargo|rust' install.log; then
+            echo "::error::install failed without naming the toolchain" >&2
+            tail -n 30 install.log >&2
+            exit 1
+          fi
+          grep -iE 'cargo|rust' install.log | head -n 5
 
   wheels:
     name: wheel (${{ matrix.os }})
@@ -93,8 +95,8 @@ jobs:
           fi
           for w in "${wheels[@]}"; do
             echo "checking $w"
-            # `optional = true` means a missing toolchain yields a wheel with no
-            # extension that is still tagged abi3. Never publish one of those.
+            # a wheel missing the extension, or tagged per-Python instead of
+            # abi3, must never reach PyPI
             python - "$w" <<'PY'
           import sys, zipfile
           w = sys.argv[1]

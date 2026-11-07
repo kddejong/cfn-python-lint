@@ -20,7 +20,9 @@ target = "cfnlint._cfn_lint_rs"
 path = "crates/cfn-lint-rs/Cargo.toml"
 binding = "PyO3"
 py-limited-api = true
-optional = true
+# NOT optional: `regex` is already a hard dependency with no pure-Python
+# fallback, so an install with neither a wheel nor a toolchain is already
+# impossible. Optional would only force sympy and PyYAML to stay as fallbacks.
 # setuptools-rust follows the build command, so `pip install -e .` would build
 # debug: measured 4x slower than release on the same workload, which makes any
 # local benchmark meaningless. Always build release.
@@ -235,7 +237,8 @@ ignore_missing_imports = true
 # Python, so only cp311 is built.
 [tool.cibuildwheel]
 build = "cp311-*"
-skip = "*_i686 *-musllinux_i686 pp*"
+# i686 is not worth an abi3 wheel, and PyPy cannot use abi3 at all
+skip = "*_i686 pp*"
 build-frontend = "build"
 # every wheel must actually contain the extension, and must report it active
 test-command = [
@@ -244,6 +247,19 @@ test-command = [
 ]
 
 [tool.cibuildwheel.linux]
-# the manylinux image has no Rust
+# neither the manylinux nor the musllinux image ships Rust
 before-all = "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
 environment = { PATH = "$HOME/.cargo/bin:$PATH" }
+archs = ["x86_64", "aarch64"]
+
+[[tool.cibuildwheel.overrides]]
+# musllinux matters because our own Dockerfile is Alpine. That image ships
+# neither curl nor a C toolchain, which rustup needs.
+select = "*-musllinux*"
+before-all = "apk add --no-cache curl gcc musl-dev && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
+
+[tool.cibuildwheel.macos]
+archs = ["x86_64", "arm64"]
+
+[tool.cibuildwheel.windows]
+archs = ["AMD64"]
