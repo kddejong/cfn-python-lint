@@ -6,11 +6,9 @@ SPDX-License-Identifier: MIT-0
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
-from sympy import And, Implies, Or, Symbol
-from sympy.logic.boolalg import BooleanFunction, BooleanTrue
-
+from cfnlint.conditions._cnf import And, Boolean, BooleanTrue, Implies, Or
 from cfnlint.conditions._condition import (
     ConditionAnd,
     ConditionList,
@@ -74,7 +72,7 @@ class _Assertion:
             raise ValueError("Fn::Contains only supports a Ref as the second item")
         return [Equal([ref, str(lit)]) for lit in literals]
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         if self._fn_contains:
             return Or(*[equal.build_cnf(params) for equal in self._fn_contains])
 
@@ -110,7 +108,7 @@ class _Assertions:
             assert_ = assertion.get("Assert", {})
             self._assertions.append(_Assertion(assert_, all_conditions))
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         assertions = []
         for assertion in self._assertions:
             assertions.append(assertion.build_cnf(params))
@@ -158,12 +156,10 @@ class Rule:
             result.extend(self._assertions.equals)
         return result
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean | None:
         if self._assertions:
+            asserted = self._assertions.build_cnf(params)
             if self._condition:
-                return Implies(
-                    self._condition.build_cnf(params),
-                    self._assertions.build_cnf(params),
-                )
-            return self._assertions.build_cnf(params)
+                return Implies(self._condition.build_cnf(params), asserted)
+            return asserted
         return None

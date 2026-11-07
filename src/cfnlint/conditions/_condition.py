@@ -7,9 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Sequence, Union
 
-from sympy import And, Not, Or, Symbol
-from sympy.logic.boolalg import BooleanFunction, BooleanTrue
-
+from cfnlint.conditions._cnf import And, Boolean, BooleanTrue, Not, Or
 from cfnlint.conditions._equals import Equal
 from cfnlint.helpers import FUNCTION_CONDITIONS
 
@@ -67,7 +65,7 @@ class Condition:
             return self._condition.equals
         return []
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction | Symbol | None:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         """Build a SymPy CNF based on the provided params
 
         Args:
@@ -130,7 +128,7 @@ class ConditionAnd(ConditionList):
         super().__init__(conditions, all_conditions)
         self._prefix_path = "Fn::And"
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         """Build a SymPy CNF solver based on the provided params
         Args:
             params dict[str, Symbol]: params is a dict that represents
@@ -160,7 +158,7 @@ class ConditionNot(ConditionList):
         if len(conditions) != 1:
             raise ValueError("Condition length must be 1")
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         """Build a SymPy CNF solver based on the provided params
         Args:
             params dict[str, Symbol]: params is a dict that represents
@@ -184,7 +182,7 @@ class ConditionOr(ConditionList):
         super().__init__(conditions, all_conditions)
         self._prefix_path = "Fn::Or"
 
-    def build_cnf(self, params: dict[str, Symbol]) -> BooleanFunction:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Boolean:
         """Build a SymPy CNF solver based on the provided params
         Args:
             params dict[str, Symbol]: params is a dict that represents
@@ -225,7 +223,7 @@ class ConditionNamed(Condition):
         else:
             raise ValueError(f"Condition {name} must have a value that is an object")
 
-    def build_true_cnf(self, params: dict[str, Symbol]) -> Any:
+    def build_true_cnf(self, params: Mapping[str, Boolean]) -> Any:
         """Build a SymPy CNF for a True based scenario
         Args:
             params dict[str, Symbol]: params is a dict that represents
@@ -237,12 +235,12 @@ class ConditionNamed(Condition):
             return params[self._name]
         return super().build_cnf(params)
 
-    def build_cnf(self, params: dict[str, Symbol]) -> Any:
+    def build_cnf(self, params: Mapping[str, Boolean]) -> Any:
         if self._name in params:
             return params[self._name]
         return super().build_cnf(params)
 
-    def build_false_cnf(self, params: dict[str, Symbol]) -> Any:
+    def build_false_cnf(self, params: Mapping[str, Boolean]) -> Any:
         """Build a SymPy CNF for a False based scenario
         Args:
             params dict[str, Symbol]: params is a dict that represents

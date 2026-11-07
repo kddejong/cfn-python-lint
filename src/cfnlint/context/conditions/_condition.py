@@ -8,9 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from sympy import And, Not, Or, Symbol
-from sympy.logic.boolalg import BooleanFunction
-
+from cfnlint.conditions._cnf import And, Boolean, Not, Or, Symbol
 from cfnlint.conditions._utils import get_hash
 from cfnlint.context.conditions._equals import Equal
 from cfnlint.helpers import FUNCTION_CONDITIONS, is_function
@@ -24,7 +22,7 @@ class Condition:
 
     fn_equals: Equal | None = field(init=True, default=None)
     condition: list["Condition"] | "Condition" | None = field(init=True, default=None)
-    cnf: BooleanFunction = field(init=True, default_factory=BooleanFunction)
+    cnf: Boolean = field(init=True, default_factory=Boolean)
 
     @classmethod
     def create_from_instance(
@@ -51,7 +49,7 @@ class Condition:
             for v in fn_v:
                 condition.append(Condition.create_from_instance(v, all_conditions))
 
-            cnf = None
+            cnf: Boolean | None = None
             if fn_k == "Fn::And":
                 cnf = And(*[c.cnf for c in condition])
             elif fn_k == "Fn::Or":
@@ -63,8 +61,13 @@ class Condition:
                     )
                 cnf = Not(condition[0].cnf)
 
+            # cnf is None only for a function outside And/Or/Not, which the
+            # condition language does not have
             return cls(
-                instance=instance, condition=condition, cnf=cnf, hash=instance_hash
+                instance=instance,
+                condition=condition,
+                cnf=cnf,  # type: ignore[arg-type]
+                hash=instance_hash,
             )
 
         if fn_k == "Condition":

@@ -8,9 +8,7 @@ import hashlib
 import json
 from typing import Any, Hashable
 
-from sympy import And, Dummy, Equivalent, Not, Or
-from sympy.assumptions.cnf import EncodedCNF
-from sympy.logic.boolalg import Boolean, BooleanFunction, to_nnf
+from cfnlint.conditions._cnf import And, Boolean, Dummy, EncodedCNF, Equivalent, Not, Or
 
 
 class ObjectEncoder(json.JSONEncoder):
@@ -98,7 +96,7 @@ def get_hash(o: Any) -> str:
 def add_equivalence(cnf: EncodedCNF, symbol: Boolean, expr: Boolean) -> None:
     """Add ``symbol <-> expr`` to ``cnf`` without exponential growth.
 
-    Handing sympy ``Equivalent(symbol, expr)`` directly makes it distribute
+    Handing ``Equivalent(symbol, expr)`` straight to the encoder distributes
     And over Or, so an Or of n Ands becomes 2^n clauses. Instead every And/Or
     subterm of ``expr`` gets an auxiliary variable defined by a full
     equivalence (Tseitin encoding), which keeps the clause count linear in the
@@ -141,9 +139,6 @@ def _tseitin(
                 cnf.add_prop(Or(aux, Not(literal)))
         cache[expr] = aux
         return aux
-    if isinstance(expr, BooleanFunction):
-        # Implies, Equivalent, Xor, ... rewritten in terms of And/Or/Not
-        nnf = to_nnf(expr, simplify=False)
-        if nnf != expr:
-            return _tseitin(cnf, nnf, cache, root)
+    # Implies and Equivalent build And/Or/Not directly, so the cases above are
+    # exhaustive and what is left is a literal
     return expr

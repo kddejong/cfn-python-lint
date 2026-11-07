@@ -7,9 +7,9 @@ import json
 from unittest.mock import patch
 
 import pytest
-from sympy import Not, Symbol
 
 from cfnlint.api import ManualArgs, lint
+from cfnlint.conditions._cnf import Not, Symbol
 from cfnlint.context import create_context_for_template
 from cfnlint.context.conditions._conditions import Conditions
 from cfnlint.context.conditions.exceptions import Unsatisfiable
