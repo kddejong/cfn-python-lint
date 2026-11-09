@@ -1,4 +1,3 @@
-pyyaml>=6.0.5
 jsonpatch
 sympy>=1.14.0
 regex

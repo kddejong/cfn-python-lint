@@ -11,12 +11,10 @@ import unittest
 from test.testlib.testcase import BaseTestCase
 from unittest.mock import patch
 
-import yaml
-from yaml.scanner import ScannerError
-
 import cfnlint.decode.cfn_json
 import cfnlint.decode.cfn_yaml
 import cfnlint.decode.decode
+from cfnlint.decode.cfn_yaml import YamlParseError
 
 
 class TestDecode(BaseTestCase):
@@ -46,9 +44,7 @@ class TestDecode(BaseTestCase):
 
     @patch("cfnlint.decode.cfn_yaml.load")
     def test_decode_scanner_error_other(self, mock_cfn_yaml):
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="foo", problem_mark=yaml.Mark("test", 0, 0, 0, "", 0)
-        )
+        mock_cfn_yaml.side_effect = YamlParseError("foo", 0, 0)
         _, matches = cfnlint.decode.decode(filename="test")
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].rule.id, "E0000")
@@ -58,8 +54,8 @@ class TestDecode(BaseTestCase):
     @patch("cfnlint.decode.cfn_json.load")
     def test_decode_scanner_error_tab(self, mock_cfn_json, mock_cfn_yaml):
         mock_cfn_json.return_value = {}
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="found character '\\t' that cannot start any token"
+        mock_cfn_yaml.side_effect = YamlParseError(
+            "found character '\\t' that cannot start any token", 0, 0
         )
         _, matches = cfnlint.decode.decode("test")
         self.assertListEqual(matches, [])
@@ -71,9 +67,8 @@ class TestDecode(BaseTestCase):
         mock_cfn_json.side_effect = json.JSONDecodeError(
             "No JSON object could be decoded", "", 0
         )
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="found character '\\t' that cannot start any token",
-            problem_mark=yaml.Mark("test", 0, 0, 0, "", 0),
+        mock_cfn_yaml.side_effect = YamlParseError(
+            "found character '\\t' that cannot start any token", 0, 0
         )
         _, matches = cfnlint.decode.decode("test")
         self.assertEqual(len(matches), 1)
@@ -83,9 +78,8 @@ class TestDecode(BaseTestCase):
     @patch("cfnlint.decode.cfn_json.load")
     def test_decode_json_decoder_exception_error(self, mock_cfn_json, mock_cfn_yaml):
         mock_cfn_json.side_effect = Exception("foo")
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="found character '\\t' that cannot start any token",
-            problem_mark=yaml.Mark("test", 0, 0, 0, "", 0),
+        mock_cfn_yaml.side_effect = YamlParseError(
+            "found character '\\t' that cannot start any token", 0, 0
         )
         _, matches = cfnlint.decode.decode("test")
         self.assertEqual(len(matches), 1)
@@ -100,9 +94,8 @@ class TestDecode(BaseTestCase):
         self, mock_cfn_json, mock_cfn_yaml
     ):
         mock_cfn_json.side_effect = json.JSONDecodeError("Expecting value", "", 0)
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="found character '\\t' that cannot start any token",
-            problem_mark=yaml.Mark("test", 0, 99, 0, "", 0),
+        mock_cfn_yaml.side_effect = YamlParseError(
+            "found character '\\t' that cannot start any token", 99, 0
         )
         _, matches = cfnlint.decode.decode("test")
         self.assertEqual(len(matches), 1)
@@ -114,8 +107,8 @@ class TestDecode(BaseTestCase):
     def test_decode_json_decoder_error(self, mock_cfn_json, mock_cfn_yaml):
         err_msg = "Foo"
         mock_cfn_json.side_effect = json.JSONDecodeError(err_msg, "", 0)
-        mock_cfn_yaml.side_effect = ScannerError(
-            problem="found character '\\t' that cannot start any token"
+        mock_cfn_yaml.side_effect = YamlParseError(
+            "found character '\\t' that cannot start any token", 0, 0
         )
         _, matches = cfnlint.decode.decode("test")
         self.assertEqual(len(matches), 1)
@@ -125,7 +118,7 @@ class TestDecode(BaseTestCase):
     @patch("cfnlint.decode.cfn_yaml.load")
     def test_decode_yaml_error(self, mock_cfn_yaml):
         err_msg = "Foo"
-        mock_cfn_yaml.side_effect = yaml.YAMLError(err_msg)
+        mock_cfn_yaml.side_effect = Exception(err_msg)
         _, matches = cfnlint.decode.decode("test")
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].rule.id, "E0000")

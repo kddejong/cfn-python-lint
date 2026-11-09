@@ -119,6 +119,8 @@ def _alias_message(name):
             ],
         ),
         (
+            # the path reaches the element the alias is at, not just the key
+            # that contains it, so it navigates to the aliased value itself
             "An alias in a sequence",
             loads(
                 """
@@ -130,11 +132,11 @@ def _alias_message(name):
             ),
             [
                 RuleMatch(
-                    path=["Two"],
+                    path=["Two", 0],
                     message=_alias_message("foo"),
                 ),
                 RuleMatch(
-                    path=["Three"],
+                    path=["Three", 1],
                     message=_alias_message("foo"),
                 ),
             ],

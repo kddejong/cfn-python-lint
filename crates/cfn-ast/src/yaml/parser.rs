@@ -936,7 +936,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
             Token(mark, _) if !first => {
                 return Err(ScanError::new(
                     mark,
-                    "while parsing a flow sequence, expected ',' or ']'",
+                    "while parsing a flow sequence, did not find expected ',' or ']'",
                 ));
             }
             _ => { /* next */ }
