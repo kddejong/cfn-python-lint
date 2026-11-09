@@ -8,6 +8,8 @@ from __future__ import annotations
 import itertools
 from typing import Any, Iterable, Union
 
+import cfnlint.accel
+
 __all__ = [
     "Symbol",
     "Dummy",
@@ -332,16 +334,11 @@ _solver_class: Any = _UNSET
 def solver_class() -> Any:
     """The native CnfSolver, or None when the extension is missing.
 
-    Looked up inside the function on purpose: importing cfnlint.accel at
-    module level changes how the cfnlint package namespace resolves and
-    surfaces as mypy no-redef errors in the runner modules, which import a
-    function named decode from the package of the same name.
+    Cached because the lookup is on the path of every satisfiability query.
     """
     global _solver_class
     if _solver_class is _UNSET:
-        from cfnlint.accel import get
-
-        _solver_class = get("CnfSolver")
+        _solver_class = cfnlint.accel.get("CnfSolver")
     return _solver_class
 
 

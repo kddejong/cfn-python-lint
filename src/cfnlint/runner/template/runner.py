@@ -9,7 +9,7 @@ import logging
 from typing import Any, Iterator
 
 from cfnlint.config import ConfigMixIn
-from cfnlint.decode import decode
+from cfnlint.decode.decode import decode
 from cfnlint.exceptions import InvalidRegionException
 from cfnlint.helpers import REGIONS
 from cfnlint.rules import Match, Rules
