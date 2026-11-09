@@ -7,7 +7,6 @@ import json
 from collections import deque
 
 import pytest
-import yaml
 
 from cfnlint.api import lint
 from cfnlint.context import Path
@@ -327,14 +326,9 @@ def test_validate_object_content_as_dict_node(rule, validator):
 def test_validate_by_py_version(rule, validator):
     document = '{ "arn:aws-us-gov:iam::123456789012:role/test"'
 
-    # Error wording depends on PyYAML's loader (C libyaml vs pure-Python),
-    # not the Python version or platform.
-    if not yaml.__with_libyaml__:
-        message = (
-            "Document is not valid (\"expected ',' or '}', but got '<stream end>'\")"
-        )
-    else:
-        message = "Document is not valid (\"did not find expected ',' or '}'\")"
+    # One parser now, so the wording no longer depends on which backend a
+    # platform happened to install
+    message = "Document is not valid (\"did not find expected ',' or '}'\")"
 
     expected = [
         ValidationError(

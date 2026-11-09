@@ -58,19 +58,20 @@ class TestAliasExpansion(BaseTestCase):
         self.assertListEqual(matches, [])
         self.assertIsNotNone(result)
 
-    def test_guard_function_directly(self):
-        from cfnlint.decode.cfn_yaml import (
-            _MAX_EXPANDED_NODES,
-            CfnParseError,
-            _guard_alias_expansion,
-        )
+    def test_the_cap_is_read_from_the_parser(self):
+        """The parser enforces the budget, so the module reads the number from
+        there rather than restating it where the two could drift."""
+        from cfnlint._cfn_lint_rs import MAX_EXPANDED_NODES
+        from cfnlint.decode.cfn_yaml import _MAX_EXPANDED_NODES
 
-        # Under the budget: passes silently
-        _guard_alias_expansion({"A": [1, 2, 3]}, "test")
+        self.assertEqual(_MAX_EXPANDED_NODES, MAX_EXPANDED_NODES)
+        self.assertGreater(_MAX_EXPANDED_NODES, 0)
 
-        # Over the budget: raises CfnParseError with an E0000 match
-        shared = list(range(10))
-        over_budget = {str(i): shared for i in range(_MAX_EXPANDED_NODES)}
+    def test_over_budget_raises_rather_than_returning_a_partial_tree(self):
+        from cfnlint.decode.cfn_yaml import _MAX_EXPANDED_NODES, CfnParseError, loads
+
         with self.assertRaises(CfnParseError) as err:
-            _guard_alias_expansion(over_budget, "test")
+            loads(_nested_alias_template(levels=19), "test")
+
         self.assertEqual(err.exception.matches[0].rule.id, "E0000")
+        self.assertIn(str(_MAX_EXPANDED_NODES), err.exception.matches[0].message)

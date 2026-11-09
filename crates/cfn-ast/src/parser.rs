@@ -4,8 +4,13 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum ParseError {
-    #[error("YAML parse error: {0}")]
-    Yaml(String),
+    /// A scan or parse failure, with the position cfn-lint marks it at.
+    #[error("{problem} at line {} column {}", line + 1, column + 1)]
+    Yaml {
+        problem: String,
+        line: u32,
+        column: u32,
+    },
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("empty document")]
@@ -304,7 +309,7 @@ struct CfnYamlLoader {
     alias_uses: Vec<(usize, Position, Vec<PathSeg>)>,
     expanded_nodes: usize,
     expansion_exceeded: bool,
-    scalar_error: Option<String>,
+    scalar_error: Option<(String, Position)>,
 }
 
 impl CfnYamlLoader {
@@ -338,6 +343,12 @@ impl CfnYamlLoader {
             match node {
                 AstNode::Object(_) => {
                     if let Some(Some(key)) = self.pending_key_stack.get(pk) {
+                        // a merge key's entries are spliced into its parent, so
+                        // it is absent from the materialised document and a path
+                        // through it could not be navigated. End at the parent.
+                        if key.key == MERGE_KEY {
+                            break;
+                        }
                         path.push(PathSeg::Key(key.key.clone()));
                     }
                     pk += 1;
@@ -572,7 +583,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                                 self.register_anchor(anchor_id, &node);
                                 self.insert_node(node);
                             }
-                            Err(message) => self.scalar_error = Some(message),
+                            Err(message) => self.scalar_error = Some((message, span.start)),
                         }
                         return;
                     }
@@ -630,18 +641,38 @@ pub fn parse_yaml(input: &str) -> Result<AstNode, ParseError> {
     parse_yaml_with_aliases(input).map(|(node, _)| node)
 }
 
+/// The problem alone, without the parser's leading context clause.
+///
+/// The vendored parser writes "while parsing a block mapping, did not find
+/// expected key" as one string, where PyYAML kept the context in a separate
+/// attribute that cfn-lint never showed. Splitting here rather than editing
+/// the ~33 message sites keeps the vendored scanner and parser untouched.
+fn problem_of(info: &str) -> &str {
+    info.strip_prefix("while ")
+        .and_then(|rest| rest.split_once(", "))
+        .map_or(info, |(_context, problem)| problem)
+}
+
 /// Parse YAML text, also reporting every alias used in the source.
 pub fn parse_yaml_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse>), ParseError> {
     let mut loader = CfnYamlLoader::new();
     let mut parser = Parser::new(input.chars());
     parser
         .load(&mut loader, true)
-        .map_err(|e| ParseError::Yaml(e.to_string()))?;
+        .map_err(|e| ParseError::Yaml {
+            problem: problem_of(e.info()).to_string(),
+            line: u32::try_from(e.marker().line().saturating_sub(1)).unwrap_or(u32::MAX),
+            column: u32::try_from(e.marker().col()).unwrap_or(u32::MAX),
+        })?;
     if loader.expansion_exceeded {
         return Err(ParseError::AliasExpansionTooLarge(MAX_EXPANDED_NODES));
     }
-    if let Some(message) = loader.scalar_error {
-        return Err(ParseError::Yaml(message));
+    if let Some((problem, at)) = loader.scalar_error {
+        return Err(ParseError::Yaml {
+            problem,
+            line: at.line,
+            column: at.column,
+        });
     }
     let node = loader.result.ok_or(ParseError::EmptyDocument)?;
     let aliases = loader
@@ -2018,4 +2049,33 @@ fn int_magnitude_as_f64(digits: &str, radix: u32) -> f64 {
     digits.chars().fold(0.0f64, |acc, c| {
         acc * radix as f64 + c.to_digit(radix).unwrap_or(0) as f64
     })
+}
+
+#[cfg(test)]
+mod problem_tests {
+    use super::problem_of;
+
+    #[test]
+    fn a_context_clause_is_dropped() {
+        assert_eq!(
+            problem_of("while parsing a block mapping, did not find expected key"),
+            "did not find expected key"
+        );
+    }
+
+    #[test]
+    fn a_problem_containing_a_comma_survives() {
+        assert_eq!(
+            problem_of("while parsing a flow mapping, did not find expected ',' or '}'"),
+            "did not find expected ',' or '}'"
+        );
+    }
+
+    #[test]
+    fn a_message_with_no_context_is_unchanged() {
+        assert_eq!(
+            problem_of("invalid trailing content after double-quoted scalar"),
+            "invalid trailing content after double-quoted scalar"
+        );
+    }
 }

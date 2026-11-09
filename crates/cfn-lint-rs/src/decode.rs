@@ -5,7 +5,8 @@
 
 use cfn_ast::node::{AstNode, FunctionForm, ObjectEntry, Position, Span};
 use cfn_ast::parser;
-use pyo3::exceptions::PyValueError;
+use pyo3::create_exception;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -84,15 +85,37 @@ pub(crate) fn materialize<'py>(
                         n.str_node.call1((e.key.as_str(), ks, ke))?
                     }
                     AstNode::Null(_) => {
-                        return Err(PyValueError::new_err(format!(
-                            "Null key {:?} not supported (line {})",
-                            e.key,
-                            e.key_span.start.line + 1
-                        )))
+                        // Python's repr, not Rust's: a str reprs with single
+                        // quotes where Rust's Debug uses double
+                        let shown = e.key.as_str().into_pyobject(py)?.repr()?;
+                        return Err(MappingKeyError::new_err((
+                            format!(
+                                "Null key {} not supported (line {})",
+                                shown,
+                                e.key_span.start.line + 1
+                            ),
+                            e.key_span.start.line,
+                            e.key_span.start.column,
+                        )));
                     }
                     other => materialize(py, n, other)?,
                 };
-                inner.set_item(key, materialize(py, n, &e.value)?)?;
+                let value = materialize(py, n, &e.value)?;
+                if let Err(err) = inner.set_item(&key, value) {
+                    if !err.is_instance_of::<PyTypeError>(py) {
+                        return Err(err);
+                    }
+                    // a dict or list as a key, which PyYAML reports at the key
+                    return Err(MappingKeyError::new_err((
+                        format!(
+                            "Unhashable type \"{}\" (line {})",
+                            key.str()?,
+                            e.key_span.start.line + 1
+                        ),
+                        e.key_span.start.line,
+                        e.key_span.start.column,
+                    )));
+                }
             }
             let (s, e) = n.marks(o.span)?;
             n.dict_node.call1((inner, s, e, o.using_merge))
@@ -240,7 +263,7 @@ fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyA
             let empty = nodes.dict_node.call1((PyDict::new(py), s, e))?;
             return Ok(empty.unbind());
         }
-        Err(e) => return Err(PyValueError::new_err(format!("{e}"))),
+        Err(e) => return Err(parse_err(e)),
     };
     let out = materialize(py, &nodes, &ast)?;
     // CloudFormation rejects aliases, so W1101 needs where each one was used
@@ -248,6 +271,44 @@ fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyA
         out.setattr("yaml_aliases", nodes.alias_list(py, &aliases)?)?;
     }
     Ok(out.unbind())
+}
+
+create_exception!(
+    _cfn_lint_rs,
+    YamlParseError,
+    PyValueError,
+    "A YAML scan or parse failure, as (problem, line, column), both 0-based."
+);
+
+create_exception!(
+    _cfn_lint_rs,
+    TemplateTooLargeError,
+    PyValueError,
+    "A template too large to resolve, as (message,). Carries no position."
+);
+
+create_exception!(
+    _cfn_lint_rs,
+    MappingKeyError,
+    PyValueError,
+    "A mapping key cfn-lint rejects, as (message, line, column), both 0-based."
+);
+
+/// A parse failure as the Python exception cfn-lint handles. A scan or parse
+/// error carries its position so the caller can mark it; everything else is a
+/// plain ValueError.
+fn parse_err(e: parser::ParseError) -> PyErr {
+    match e {
+        parser::ParseError::Yaml {
+            problem,
+            line,
+            column,
+        } => YamlParseError::new_err((problem, line, column)),
+        e @ parser::ParseError::AliasExpansionTooLarge(_) => {
+            TemplateTooLargeError::new_err(format!("{e}"))
+        }
+        other => PyValueError::new_err(format!("{other}")),
+    }
 }
 
 /// Key, the mark of the key's first occurrence, and the mark of this one.
@@ -352,7 +413,7 @@ fn parse_duplicates(
     let ast = match ast {
         Ok(ast) => ast,
         Err(parser::ParseError::EmptyDocument) => return Ok(Vec::new()),
-        Err(e) => return Err(PyValueError::new_err(format!("{e}"))),
+        Err(e) => return Err(parse_err(e)),
     };
     duplicate_entries(&ast)
         .into_iter()
@@ -379,7 +440,7 @@ fn parse_only(source: &str, is_json: Option<bool>) -> PyResult<usize> {
     match parsed {
         Ok(ast) => Ok(count(&ast)),
         Err(parser::ParseError::EmptyDocument) => Ok(0),
-        Err(e) => Err(PyValueError::new_err(format!("{e}"))),
+        Err(e) => Err(parse_err(e)),
     }
 }
 
@@ -396,6 +457,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(parse_only, m)?)?;
     m.add_function(wrap_pyfunction!(parse_duplicates, m)?)?;
+    m.add("MAX_EXPANDED_NODES", parser::MAX_EXPANDED_NODES)?;
+    m.add("YamlParseError", m.py().get_type::<YamlParseError>())?;
+    m.add("MappingKeyError", m.py().get_type::<MappingKeyError>())?;
+    m.add(
+        "TemplateTooLargeError",
+        m.py().get_type::<TemplateTooLargeError>(),
+    )?;
     Ok(())
 }
 

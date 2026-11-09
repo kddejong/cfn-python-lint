@@ -9,10 +9,6 @@ import logging
 from json.decoder import JSONDecodeError
 from typing import Any, Callable, Dict, List, Tuple, Union
 
-from yaml import YAMLError
-from yaml.parser import ParserError
-from yaml.scanner import ScannerError
-
 from cfnlint.decode import cfn_json, cfn_yaml
 from cfnlint.match import Match
 
@@ -73,17 +69,8 @@ def _decode(
         )
     except cfn_yaml.CfnParseError as err:
         matches = err.matches
-    except ParserError as err:
-        matches = [create_match_yaml_parser_error(err, filename)]
-    except ScannerError as err:
-        if err.problem and (
-            err.problem
-            in [
-                "found character '\\t' that cannot start any token",
-                "found unknown escape character",
-            ]
-            or err.problem.startswith("found unknown escape character")
-        ):
+    except cfn_yaml.YamlParseError as err:
+        if err.problem and _retry_as_json(err.problem):
             try:
                 template = json_f(payload)
             except cfn_json.JSONDecodeError as json_errs:
@@ -128,12 +115,22 @@ def _decode(
                 )
         else:
             matches = [create_match_yaml_parser_error(err, filename)]
-    except (YAMLError, Exception) as err:
+    except Exception as err:
         matches = [create_match_file_error(filename, str(err))]
 
     if matches:
         return None, matches
     return template, matches
+
+
+def _retry_as_json(problem: str) -> bool:
+    """Whether a YAML failure means the source should be retried as JSON.
+
+    A tab cannot indent YAML but is fine in JSON, and JSON's escapes are not
+    YAML's. Matched by substring because the parser prefixes its own context,
+    e.g. "while parsing a quoted scalar, found unknown escape character".
+    """
+    return "cannot start any token" in problem or "unknown escape character" in problem
 
 
 def create_match_yaml_parser_error(parser_error, filename):
