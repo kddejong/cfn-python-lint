@@ -9,6 +9,7 @@ import itertools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, TypeGuard
 
+import cfnlint.accel
 from cfnlint.conditions._cnf import EncodedCNF, Not, Or, Symbol, decide
 from cfnlint.conditions._utils import add_equivalence, equals_string, get_hash
 from cfnlint.context.conditions._condition import Condition
@@ -251,10 +252,7 @@ class Conditions:
     def _solver(self) -> Any:
         """The native solver for _base_cnf, or None when it is unavailable."""
         if "solver" not in self._native:
-            # imported here so cfnlint.accel stays out of the module graph
-            from cfnlint.accel import get
-
-            cls = get("CnfSolver")
+            cls = cfnlint.accel.get("CnfSolver")
             solver = None
             if cls is not None:
                 try:

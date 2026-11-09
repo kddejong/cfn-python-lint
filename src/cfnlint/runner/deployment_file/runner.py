@@ -12,7 +12,7 @@ from typing import Iterator
 import cfnlint.runner.deployment_file.deployment_types
 from cfnlint.config import ConfigMixIn
 from cfnlint.context.parameters import ParameterSet
-from cfnlint.decode import decode
+from cfnlint.decode.decode import decode
 from cfnlint.rules import Match, RuleMatch
 from cfnlint.rules.deployment_files.Configuration import Configuration
 from cfnlint.runner.deployment_file.deployment import DeploymentFileData

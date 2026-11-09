@@ -4,13 +4,16 @@ SPDX-License-Identifier: MIT-0
 """
 
 import logging
+from typing import Any
 
 import pytest
 
 import cfnlint.accel as accel
 
-CnfSolver = accel.get("CnfSolver")
-sat_solve = accel.get("sat_solve")
+# Any because these are attributes looked up on the extension at runtime; the
+# skip below is what handles their absence
+CnfSolver: Any = accel.get("CnfSolver")
+sat_solve: Any = accel.get("sat_solve")
 
 pytestmark = pytest.mark.skipif(CnfSolver is None, reason="native module absent")
 
