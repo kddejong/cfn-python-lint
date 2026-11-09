@@ -49,7 +49,7 @@ class Condition:
             for v in fn_v:
                 condition.append(Condition.create_from_instance(v, all_conditions))
 
-            cnf: Boolean | None = None
+            cnf: Boolean
             if fn_k == "Fn::And":
                 cnf = And(*[c.cnf for c in condition])
             elif fn_k == "Fn::Or":
@@ -60,14 +60,13 @@ class Condition:
                         f"Fn::Not expects only one condition, got {len(condition)}"
                     )
                 cnf = Not(condition[0].cnf)
+            else:
+                # exhaustive over FUNCTION_CONDITIONS minus Fn::Equals, which
+                # returned above. Naming it beats a None reaching the encoder.
+                raise ValueError(f"Unexpected condition function {fn_k!r}")
 
-            # cnf is None only for a function outside And/Or/Not, which the
-            # condition language does not have
             return cls(
-                instance=instance,
-                condition=condition,
-                cnf=cnf,  # type: ignore[arg-type]
-                hash=instance_hash,
+                instance=instance, condition=condition, cnf=cnf, hash=instance_hash
             )
 
         if fn_k == "Condition":
