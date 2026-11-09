@@ -11,7 +11,7 @@ pub enum ParseError {
     #[error("empty document")]
     EmptyDocument,
     #[error(
-        "template resolves to more than {0} nodes once YAML aliases are expanded; \
+        "Template resolves to more than {0} nodes once YAML aliases are expanded; \
          this is not supported and may indicate YAML alias amplification"
     )]
     AliasExpansionTooLarge(usize),

@@ -3,7 +3,7 @@
 //! Calls the existing Python classes rather than `#[pyclass(extends=PyDict)]`,
 //! which does not compile under abi3 (pyo3 #1344).
 
-use cfn_ast::node::{AstNode, FunctionForm, Position, Span};
+use cfn_ast::node::{AstNode, FunctionForm, ObjectEntry, Position, Span};
 use cfn_ast::parser;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -250,6 +250,122 @@ fn parse(py: Python<'_>, source: &str, is_json: Option<bool>) -> PyResult<Py<PyA
     Ok(out.unbind())
 }
 
+/// Key, the mark of the key's first occurrence, and the mark of this one.
+type DuplicateRecord = (Py<PyAny>, (u32, u32), (u32, u32));
+
+/// A key's identity for duplicate comparison. PyYAML compares CONSTRUCTED
+/// keys, so the kind is part of it and `1` never collides with `"1"`. Python's
+/// cross-type numeric equality (1 == 1.0 == True) is deliberately not
+/// reproduced: a template with those as sibling keys is vanishingly rare, and
+/// missing it reports one error too few rather than one too many.
+fn key_identity(entry: &ObjectEntry) -> (u8, &str) {
+    let kind = match &entry.key_node {
+        AstNode::String(_) => 0u8,
+        AstNode::Number(_) => 1,
+        AstNode::Bool(_) => 2,
+        AstNode::Null(_) => 3,
+        AstNode::Function(_) => 4,
+        AstNode::Object(_) => 5,
+        AstNode::Array(_) => 6,
+    };
+    (kind, entry.key.as_str())
+}
+
+/// A key as a plain Python scalar, so the caller's message renders it the way
+/// PyYAML's did. Keys carry no marks here; only the message needs the value.
+fn key_to_py(py: Python<'_>, node: &AstNode) -> PyResult<Py<PyAny>> {
+    Ok(match node {
+        AstNode::String(s) => s.value.clone().into_pyobject(py)?.into_any().unbind(),
+        AstNode::Bool(b) => b.value.into_pyobject(py)?.to_owned().into_any().unbind(),
+        AstNode::Number(n) => number_to_python(py, n)?.unbind(),
+        other => format!("{other:?}").into_pyobject(py)?.into_any().unbind(),
+    })
+}
+
+/// Duplicate keys of the first mapping to FINISH, in PyYAML's construction
+/// order: children before their parent, earlier siblings first. PyYAML's
+/// constructor raises as soon as it completes a mapping holding duplicates, so
+/// only one level is ever reported however many the document has.
+///
+/// Each item is the repeat entry and the mark of that key's first occurrence.
+pub(crate) fn duplicate_entries(node: &AstNode) -> Vec<(&ObjectEntry, Position)> {
+    match node {
+        AstNode::Object(obj) => {
+            // PyYAML constructs each pair's key then its value, in order
+            for entry in &obj.entries {
+                let found = duplicate_entries(&entry.key_node);
+                if !found.is_empty() {
+                    return found;
+                }
+                let found = duplicate_entries(&entry.value);
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+            // a merge key legitimately repeats what it splices in
+            if obj.using_merge {
+                return Vec::new();
+            }
+            let mut first: Vec<((u8, &str), Position)> = Vec::new();
+            let mut repeats = Vec::new();
+            for entry in &obj.entries {
+                let id = key_identity(entry);
+                match first.iter().find(|(seen, _)| *seen == id) {
+                    Some((_, origin)) => repeats.push((entry, *origin)),
+                    None => first.push((id, entry.key_span.start)),
+                }
+            }
+            repeats
+        }
+        AstNode::Array(arr) => {
+            for item in &arr.elements {
+                let found = duplicate_entries(item);
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+            Vec::new()
+        }
+        AstNode::Function(f) => duplicate_entries(&f.args),
+        _ => Vec::new(),
+    }
+}
+
+/// Duplicate keys in the source, as (key, first occurrence, this occurrence).
+/// Empty when there are none, which is the overwhelmingly common case.
+#[pyfunction]
+#[pyo3(signature = (source, is_json=None))]
+fn parse_duplicates(
+    py: Python<'_>,
+    source: &str,
+    is_json: Option<bool>,
+) -> PyResult<Vec<DuplicateRecord>> {
+    let json = is_json.unwrap_or_else(|| {
+        let trimmed = source.trim_start();
+        trimmed.starts_with('{') || trimmed.starts_with('[')
+    });
+    let ast = if json {
+        parser::parse_json(source)
+    } else {
+        parser::parse_yaml_with_aliases(source).map(|(ast, _)| ast)
+    };
+    let ast = match ast {
+        Ok(ast) => ast,
+        Err(parser::ParseError::EmptyDocument) => return Ok(Vec::new()),
+        Err(e) => return Err(PyValueError::new_err(format!("{e}"))),
+    };
+    duplicate_entries(&ast)
+        .into_iter()
+        .map(|(entry, origin)| {
+            Ok((
+                key_to_py(py, &entry.key_node)?,
+                (origin.line, origin.column),
+                (entry.key_span.start.line, entry.key_span.start.column),
+            ))
+        })
+        .collect()
+}
+
 /// Parse only, discarding the tree. Isolates parse cost from the cost of
 /// materializing Python objects.
 #[pyfunction]
@@ -279,5 +395,76 @@ fn count(n: &AstNode) -> usize {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse, m)?)?;
     m.add_function(wrap_pyfunction!(parse_only, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_duplicates, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::duplicate_entries;
+    use cfn_ast::parser;
+
+    /// (key, first occurrence line, repeat line), all 0-based as the AST holds them
+    fn dups(src: &str) -> Vec<(String, u32, u32)> {
+        let ast = parser::parse_yaml_with_aliases(src).expect("parses").0;
+        duplicate_entries(&ast)
+            .into_iter()
+            .map(|(e, origin)| (e.key.clone(), origin.line, e.key_span.start.line))
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_mapping_has_none() {
+        assert!(dups("A: 1\nB: 2\n").is_empty());
+    }
+
+    #[test]
+    fn a_repeat_reports_both_marks() {
+        assert_eq!(dups("A: 1\nA: 2\n"), vec![("A".to_string(), 0, 1)]);
+    }
+
+    #[test]
+    fn every_repeat_after_the_first_points_at_the_same_origin() {
+        assert_eq!(
+            dups("A: 1\nA: 2\nA: 3\n"),
+            vec![("A".to_string(), 0, 1), ("A".to_string(), 0, 2)]
+        );
+    }
+
+    #[test]
+    fn the_innermost_mapping_finishes_first() {
+        // PyYAML raises on the first mapping it completes, so the inner
+        // duplicate is reported and the outer one is never reached
+        assert_eq!(
+            dups("R:\n  A:\n    K: 1\n    K: 2\n  A: 3\n"),
+            vec![("K".to_string(), 2, 3)]
+        );
+    }
+
+    #[test]
+    fn a_merge_key_is_not_a_duplicate() {
+        assert!(dups("b: &b\n  X: 1\nu:\n  <<: *b\n  X: 2\n").is_empty());
+    }
+
+    #[test]
+    fn keys_of_different_kinds_do_not_collide() {
+        // PyYAML compares constructed keys, where 1 != "1"
+        assert!(dups("m:\n  1: a\n  '1': b\n").is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_inside_a_sequence_item_is_found() {
+        assert_eq!(
+            dups("L:\n  - K: 1\n    K: 2\n"),
+            vec![("K".to_string(), 1, 2)]
+        );
+    }
+
+    #[test]
+    fn two_distinct_duplicated_keys_both_report() {
+        assert_eq!(
+            dups("A: 1\nB: 2\nA: 3\nB: 4\n"),
+            vec![("A".to_string(), 0, 2), ("B".to_string(), 1, 3)]
+        );
+    }
 }
