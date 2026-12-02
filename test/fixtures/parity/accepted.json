@@ -4,7 +4,10 @@
   {
    "id": "yaml-timestamp-kept-as-text",
    "scope": "decode",
-   "node": ["date", "datetime"],
+   "node": [
+    "date",
+    "datetime"
+   ],
    "reason": "YAML 1.1 resolves an unquoted 2010-09-09 to a datetime.date with no marks; the native decoder keeps the text and its position. CloudFormation reads template values as text. Output effect is limited to the message text entry below."
   },
   {
@@ -20,6 +23,15 @@
    "kind": "ERROR",
    "pattern": "'ParserError'.*'YamlParseError'",
    "reason": "PyYAML's exception class and wording cannot survive dropping PyYAML. The E0000 finding for these templates is compared separately in the findings scope and is position-identical."
+  },
+  {
+   "id": "nonspecific-tag-start",
+   "scope": "decode",
+   "kind": "START",
+   "node": "dict_node",
+   "file": "test/fixtures/templates/*/*.yaml",
+   "pattern": "^START \\S*ServiceToken/Fn::Join/1/2 '90:73' -> '90:75'",
+   "reason": "A mapping written as `! \"Ref\": x` (YAML non-specific tag `!`) starts at the tag in PyYAML and at the first key in the native decoder (2 columns later). Seen only on the ServiceToken Fn::Join in good/no_value.yaml and quickstart/test.yaml; no finding position changes."
   },
   {
    "id": "message-json-parse-error-wording",
