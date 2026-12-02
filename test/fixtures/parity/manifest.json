@@ -1,6 +1,6 @@
 {
- "cfn_lint_sha": "c063cf670c3c343a7ba54b73eed2dbf76de40630",
- "command": "tools/parity/regen.sh c063cf670c3c343a7ba54b73eed2dbf76de40630",
+ "cfn_lint_sha": "2180db779adde5330655ccbbe3efb3ceb57178fb",
+ "command": "tools/parity/regen.sh 2180db779adde5330655ccbbe3efb3ceb57178fb",
  "condition_regions": [
   "us-east-1",
   "cn-north-1"
@@ -109,6 +109,7 @@
   "test/fixtures/templates/good/conditions.yaml",
   "test/fixtures/templates/good/conditions/and.yaml",
   "test/fixtures/templates/good/conditions/e3014_exclusive_conditions.yaml",
+  "test/fixtures/templates/good/conditions/e3064_findinmap_conditions.yaml",
   "test/fixtures/templates/good/core/conditions.yaml",
   "test/fixtures/templates/good/core/config_cfn_lint.json",
   "test/fixtures/templates/good/core/config_cfn_lint.yaml",
@@ -121,6 +122,7 @@
   "test/fixtures/templates/good/custom/is-not-defined.yaml",
   "test/fixtures/templates/good/custom/numeric-inequalities-large.yaml",
   "test/fixtures/templates/good/custom/numeric-inequalities-small.yaml",
+  "test/fixtures/templates/good/custom_rules_in_set.yaml",
   "test/fixtures/templates/good/decode/parsing.json",
   "test/fixtures/templates/good/functions/foreach.yaml",
   "test/fixtures/templates/good/functions/get_stack_output.yaml",
@@ -264,10 +266,10 @@
   "test/fixtures/templates/quickstart/vpc.json"
  ],
  "counts": {
-  "condition_queries": 4701,
+  "condition_queries": 4728,
   "decode_errors": 8,
-  "findings": 1517,
-  "templates": 256
+  "findings": 1520,
+  "templates": 258
  },
  "include_checks": [
   "I"
@@ -278,14 +280,14 @@
   "us-east-1"
  ],
  "sha256": {
-  "conditions.jsonl.gz": "6aa70cb8c380d66bb9c760ea2df5f3ee9ba17224c983eba970949adaf36c3d09",
-  "decode.jsonl.gz": "5d7fe6f80cd67df71787f1a3dda4e78eefc86b9293ac7ff42fa90be3ee6b4cb6",
-  "findings.jsonl.gz": "74435bdf4fbca277f52f0288e62a40a5db6e09fe081bc530c83234076a9c6d5b"
+  "conditions.jsonl.gz": "454d410332d25b9adc53e3ae56ea52dc6cf3635fccf0393ec75759f6cc7dbb24",
+  "decode.jsonl.gz": "eaacb02018eaad6193bd2e4a69ed9e3949c963629ed68571704c4fbbc31349e2",
+  "findings.jsonl.gz": "75625ddf49835895898d17dcf4ee192b47130686e1bfaa8083bf0238e8d2bcd9"
  },
  "sizes": {
-  "conditions.jsonl.gz": 29038,
-  "decode.jsonl.gz": 560474,
-  "findings.jsonl.gz": 52748
+  "conditions.jsonl.gz": 29225,
+  "decode.jsonl.gz": 562488,
+  "findings.jsonl.gz": 52917
  },
  "sympy": "1.14.0",
  "tree_dirty": false
