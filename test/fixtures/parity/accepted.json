@@ -1,0 +1,49 @@
+{
+ "_doc": "Differences between the frozen oracle (PyYAML + sympy) and the native code that we have decided to keep. First matching entry wins. Fields: scope, kind, node (oracle node type), rule, file (glob), pattern (regex over 'KIND path old -> new'), check (named predicate in tools/parity/compare.py). Every entry needs a reason. Anything not matched here is an UNEXPLAINED difference and fails the test.",
+ "accepted": [
+  {
+   "id": "yaml-timestamp-kept-as-text",
+   "scope": "decode",
+   "node": ["date", "datetime"],
+   "reason": "YAML 1.1 resolves an unquoted 2010-09-09 to a datetime.date with no marks; the native decoder keeps the text and its position. CloudFormation reads template values as text. Output effect is limited to the message text entry below."
+  },
+  {
+   "id": "value-end-at-text",
+   "scope": "decode",
+   "kind": "END",
+   "check": "end_crosses_line",
+   "reason": "PyYAML ends a scalar/mapping at the next token (a later line); the native decoder ends it at its text. cfn-lint takes finding positions from the mapping KEY, and key ends agree exactly."
+  },
+  {
+   "id": "parse-error-class-and-wording",
+   "scope": "decode",
+   "kind": "ERROR",
+   "pattern": "'ParserError'.*'YamlParseError'",
+   "reason": "PyYAML's exception class and wording cannot survive dropping PyYAML. The E0000 finding for these templates is compared separately in the findings scope and is position-identical."
+  },
+  {
+   "id": "message-json-parse-error-wording",
+   "scope": "findings",
+   "kind": "MESSAGE",
+   "rule": "E0000",
+   "file": "test/fixtures/templates/bad/json_parse.json",
+   "reason": "JSON syntax error text now comes from the native parser; same rule and position."
+  },
+  {
+   "id": "message-unquoted-date-as-text",
+   "scope": "findings",
+   "kind": "MESSAGE",
+   "rule": "E1001",
+   "file": "test/fixtures/templates/bad/templates/base_date.yaml",
+   "pattern": "datetime\\.date\\(2010, 9, 10\\) is not one of.*'2010-09-10' is not one of",
+   "reason": "Consequence of yaml-timestamp-kept-as-text: the value prints as '2010-09-10' instead of datetime.date(2010, 9, 10). Same rule and position."
+  },
+  {
+   "id": "message-set-iteration-order",
+   "scope": "findings",
+   "kind": "MESSAGE",
+   "check": "message_is_reordering",
+   "reason": "The message embeds a Python set; its order depends on hashing, not on the template. Same characters, different order. (The test pins PYTHONHASHSEED=0, so this should rarely fire.)"
+  }
+ ]
+}
