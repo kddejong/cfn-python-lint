@@ -1166,8 +1166,8 @@ def test_scenarios_skip_solving_the_only_possible_value():
     context = create_context_for_template(cfn)
     instance = cfn.template["Resources"]["Subscription"]["Properties"]
 
-    with patch(
-        "cfnlint.context.conditions._conditions.satisfiable", wraps=satisfiable
+    with patch.object(
+        Conditions, "_decide", autospec=True, side_effect=Conditions._decide
     ) as solver:
         scenarios = list(context.conditions.evolve_from_instance(instance, context))
 
