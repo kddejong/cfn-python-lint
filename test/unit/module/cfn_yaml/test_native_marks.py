@@ -37,3 +37,10 @@ class TestNativeMarks(BaseTestCase):
                 self.assertEqual(
                     (value.start_mark.line, value.start_mark.column), start
                 )
+
+    def test_nonspecific_tag_key_starts_at_tag(self):
+        result = loads('a:\n  - ! "Ref": b\n')
+        (key,) = result["a"][0]
+        self.assertEqual(key, "Ref")
+        self.assertIsInstance(key, str_node)
+        self.assertEqual(_marks(key), (1, 4, 1, 11))
