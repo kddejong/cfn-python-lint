@@ -82,6 +82,9 @@ jobs:
         with:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # the macOS x86_64 wheel is cross-built on the arm64 runner
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.2.0
       - name: Every wheel must carry the extension and be abi3
@@ -130,7 +133,7 @@ jobs:
           pip install --upgrade pip build
           python -m build --sdist
           # guards MANIFEST.in: an sdist without crates/ cannot build the
-          # extension, and would silently install pure-Python forever
+          # extension, and would install a package that cannot run
           tar -tzf dist/*.tar.gz | grep -q 'crates/cfn-lint-rs/src/lib.rs'
           pip install dist/*.tar.gz
           python -c "
