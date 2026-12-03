@@ -10,7 +10,8 @@ from typing import Any
 
 LOGGER = logging.getLogger(__name__)
 
-#: The native module, or None when it could not be loaded.
+#: The native module. The extension is required; None only if the import failed,
+#: which means a broken install (see `unavailable_reason`).
 _module: Any = None
 
 #: Why the native module is unavailable. None when it loaded.
@@ -25,7 +26,7 @@ except ImportError as e:  # pragma: no cover - depends on how the wheel was buil
 
 
 def is_available() -> bool:
-    """Whether the native acceleration module loaded."""
+    """Whether the native module loaded. False means a broken install."""
     return _module is not None
 
 
@@ -37,9 +38,8 @@ def get(name: str) -> Any | None:
 def build_info() -> str:
     """One line for `--info`, so a user can tell which path is in use.
 
-    PyYAML and sympy both degrade silently when their compiled backends are
-    missing, which makes a slow run indistinguishable from a normal one. Say
-    it out loud instead.
+    Report whether the required native module loaded, and why not if it did
+    not, instead of leaving a broken install to fail somewhere else.
     """
     if _module is None:
         return f"cfn-lint native acceleration: unavailable ({unavailable_reason})"

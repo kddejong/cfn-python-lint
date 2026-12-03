@@ -1,8 +1,7 @@
 //! Native acceleration for cfn-lint.
 //!
-//! Every function here is optional: `cfnlint.accel` falls back to the pure
-//! Python implementation when this module is absent, so a source install with
-//! no Rust toolchain still works.
+//! This module is required: cfn-lint has no pure-Python fallback, so a source
+//! install needs a Rust toolchain and wheels bundle the compiled module.
 
 use pyo3::prelude::*;
 
