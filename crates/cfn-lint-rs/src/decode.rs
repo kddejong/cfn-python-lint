@@ -326,6 +326,11 @@ fn parse_err(e: parser::ParseError) -> PyErr {
         e @ parser::ParseError::AliasExpansionTooLarge(_) => {
             TemplateTooLargeError::new_err(format!("{e}"))
         }
+        // PyYAML's composer error reached the user as a template that could not
+        // be parsed, at the start of the file
+        e @ parser::ParseError::MultipleDocuments { .. } => {
+            MappingKeyError::new_err((format!("Template could not be parsed: {e}"), 0u32, 0u32))
+        }
         other => PyValueError::new_err(format!("{other}")),
     }
 }
