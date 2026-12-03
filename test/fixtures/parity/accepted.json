@@ -25,15 +25,6 @@
    "reason": "PyYAML's exception class and wording cannot survive dropping PyYAML. The E0000 finding for these templates is compared separately in the findings scope and is position-identical."
   },
   {
-   "id": "nonspecific-tag-start",
-   "scope": "decode",
-   "kind": "START",
-   "node": "dict_node",
-   "file": "test/fixtures/templates/*/*.yaml",
-   "pattern": "^START \\S*ServiceToken/Fn::Join/1/2 '90:73' -> '90:75'",
-   "reason": "A mapping written as `! \"Ref\": x` (YAML non-specific tag `!`) starts at the tag in PyYAML and at the first key in the native decoder (2 columns later). Seen only on the ServiceToken Fn::Join in good/no_value.yaml and quickstart/test.yaml; no finding position changes."
-  },
-  {
    "id": "message-json-parse-error-wording",
    "scope": "findings",
    "kind": "MESSAGE",
@@ -56,6 +47,44 @@
    "kind": "MESSAGE",
    "check": "message_is_reordering",
    "reason": "The message embeds a Python set; its order depends on hashing, not on the template. Same characters, different order. (The test pins PYTHONHASHSEED=0, so this should rarely fire.)"
+  },
+  {
+   "id": "scalar-end-from-decoded-length",
+   "scope": "decode",
+   "kind": "END",
+   "node": "str_node",
+   "check": "end_same_line_shorter",
+   "reason": "The native decoder ends a scalar at its start plus the decoded text length, not the source span. Where the source has escapes (\\\" in a quoted string) the end column is 1-16 columns short of PyYAML's. Same line, end column only; no start, key mark or message differs. Accepted by the owner; the PR text must say so."
+  },
+  {
+   "id": "flow-map-end-at-comma",
+   "scope": "decode",
+   "kind": "END",
+   "node": "dict_node",
+   "check": "end_same_line_within_one",
+   "reason": "A single-pair flow mapping ends at the next token mark in the native decoder, so a space before the comma moves its end one column (and one column short where the wrapped tagged scalar has escapes). Same line, end column only. Accepted by the owner; the PR text must say so."
+  },
+  {
+   "id": "finding-end-route53-escaped-scalar",
+   "scope": "findings",
+   "kind": [
+    "MISSING",
+    "EXTRA"
+   ],
+   "rule": "E3023",
+   "file": "test/fixtures/templates/bad/route53.yaml",
+   "reason": "The same scalar end difference as scalar-end-from-decoded-length, seen through a finding on a list item with escaped quotes: the end column is 2 less (157:52 -> 157:50). Start and message are identical. Accepted by the owner; the PR text must say so."
+  },
+  {
+   "id": "finding-end-flow-map-list-item",
+   "scope": "findings",
+   "kind": [
+    "MISSING",
+    "EXTRA"
+   ],
+   "rule": "W1028",
+   "file": "test/fixtures/templates/bad/properties_rt_association.yaml",
+   "reason": "The same end difference as flow-map-end-at-comma, seen through a finding on a list item written as a flow mapping followed by ' ,': the end column is 1 more (53:74 -> 53:75). Start and message are identical. Accepted by the owner; the PR text must say so."
   }
  ]
 }

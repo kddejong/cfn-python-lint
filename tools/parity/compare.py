@@ -212,9 +212,38 @@ def _end_crosses_line(d: dict) -> bool:
     return int(m[0].group(1)) > int(m[1].group(1))
 
 
+def _end_delta(d: dict) -> int | None:
+    """Native end column minus oracle end column when both ends are on the same
+    line, else None."""
+    if d["kind"] != "END" or KEY in d["path"] or MERGE in d["path"]:
+        return None
+    m = (
+        re.fullmatch(r"(\d+):(\d+)", str(d["old"])),
+        re.fullmatch(r"(\d+):(\d+)", str(d["new"])),
+    )
+    if m[0] is None or m[1] is None or m[0].group(1) != m[1].group(1):
+        return None
+    return int(m[1].group(2)) - int(m[0].group(2))
+
+
+def _end_same_line_shorter(d: dict) -> bool:
+    """The native end is on the same line but short of the oracle's: the native
+    end is the start plus the DECODED length, which is less than the source
+    length when the text has escapes."""
+    delta = _end_delta(d)
+    return delta is not None and delta < 0
+
+
+def _end_same_line_within_one(d: dict) -> bool:
+    """The native end is on the same line and one column off the oracle's."""
+    return _end_delta(d) in (-1, 1)
+
+
 CHECKS: dict[str, Callable[[dict], bool]] = {
     "message_is_reordering": _anagram,
     "end_crosses_line": _end_crosses_line,
+    "end_same_line_shorter": _end_same_line_shorter,
+    "end_same_line_within_one": _end_same_line_within_one,
 }
 
 
