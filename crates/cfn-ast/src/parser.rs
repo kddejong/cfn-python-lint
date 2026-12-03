@@ -546,7 +546,8 @@ impl MarkedEventReceiver for CfnYamlLoader {
                     _ => 0,
                 };
                 let span = Span {
-                    start,
+                    // a tagged scalar starts at its tag, as PyYAML marks it
+                    start: marker_to_pos(tag_mark(&tag, tag.is_some(), mark)),
                     end: Position {
                         line: start.line,
                         column: start.column + value.len() as u32 + delims,
