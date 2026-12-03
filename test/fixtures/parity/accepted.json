@@ -85,6 +85,17 @@
    "rule": "W1028",
    "file": "test/fixtures/templates/bad/properties_rt_association.yaml",
    "reason": "The same end difference as flow-map-end-at-comma, seen through a finding on a list item written as a flow mapping followed by ' ,': the end column is 1 more (53:74 -> 53:75). Start and message are identical. Accepted by the owner; the PR text must say so."
+  },
+  {
+   "id": "finding-end-unhashable-key-length",
+   "scope": "findings",
+   "kind": [
+    "MISSING",
+    "EXTRA"
+   ],
+   "rule": "E0000",
+   "file": "test/fixtures/templates/bad/core/parse_invalid_map.yaml",
+   "reason": "The 'Unhashable type' error for a mapping used as a key. PyYAML ended the error at the key's entry count (18:42); the native decoder ends it at 18:41. Start, rule and message are identical, only the end column of this one error differs by 1. Accepted by the owner; the PR text must say so."
   }
  ]
 }
