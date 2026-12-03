@@ -562,7 +562,7 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 self.register_anchor(anchor_id, &node);
                 self.insert_node(node);
             }
-            Event::Scalar(value, style, anchor_id, tag) => {
+            Event::Scalar(value, style, anchor_id, tag, anchor_start) => {
                 let start = marker_to_pos(mark);
                 // value excludes the quotes; PyYAML's end_mark sits past them
                 let delims = match style {
@@ -571,7 +571,11 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 };
                 let span = Span {
                     // a tagged scalar starts at its tag, as PyYAML marks it
-                    start: marker_to_pos(tag_mark(&tag, tag.is_some(), mark)),
+                    start: marker_to_pos(tag_mark(
+                        &tag,
+                        tag.is_some(),
+                        anchor_start.unwrap_or(mark),
+                    )),
                     end: Position {
                         line: start.line,
                         column: start.column + value.len() as u32 + delims,

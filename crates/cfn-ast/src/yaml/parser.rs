@@ -57,8 +57,9 @@ pub enum Event {
         /// The anchor ID the alias refers to.
         usize,
     ),
-    /// Value, style, anchor id, tag
-    Scalar(String, TScalarStyle, usize, Option<Tag>),
+    /// Value, style, anchor id, tag, and where the anchor was written (a node
+    /// starts at its anchor, which comes before the value)
+    Scalar(String, TScalarStyle, usize, Option<Tag>, Option<Marker>),
     /// The start of a YAML sequence (array).
     SequenceStart(
         /// The anchor ID of the start of the sequence.
@@ -96,12 +97,12 @@ impl Event {
     /// Create an empty scalar.
     fn empty_scalar() -> Event {
         // a null scalar
-        Event::Scalar(String::new(), TScalarStyle::Plain, 0, None)
+        Event::Scalar(String::new(), TScalarStyle::Plain, 0, None, None)
     }
 
     /// Create an empty scalar with the given anchor.
-    fn empty_scalar_with_anchor(anchor: usize, tag: Option<Tag>) -> Event {
-        Event::Scalar(String::new(), TScalarStyle::Plain, anchor, tag)
+    fn empty_scalar_with_anchor(anchor: usize, tag: Option<Tag>, start: Option<Marker>) -> Event {
+        Event::Scalar(String::new(), TScalarStyle::Plain, anchor, tag, start)
     }
 }
 
@@ -688,6 +689,8 @@ impl<T: Iterator<Item = char>> Parser<T> {
     fn parse_node(&mut self, block: bool, indentless_sequence: bool) -> ParseResult {
         let mut anchor_id = 0;
         let mut tag = None;
+        // PyYAML starts an anchored node at its anchor
+        let mut anchor_start = None;
         match *self.peek_token()? {
             Token(_, TokenType::Alias(_)) => {
                 self.pop_state();
@@ -707,6 +710,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
             Token(_, TokenType::Anchor(_)) => {
                 if let Token(mark, TokenType::Anchor(name)) = self.fetch_token() {
                     anchor_id = self.register_anchor(name, &mark);
+                    anchor_start = Some(mark);
                     if let TokenType::Tag(..) = self.peek_token()?.1 {
                         if let TokenType::Tag(handle, suffix) = self.fetch_token().1 {
                             tag = Some(self.resolve_tag(mark, &handle, suffix)?);
@@ -737,36 +741,54 @@ impl<T: Iterator<Item = char>> Parser<T> {
         match *self.peek_token()? {
             Token(mark, TokenType::BlockEntry) if indentless_sequence => {
                 self.state = State::IndentlessSequenceEntry;
-                Ok((Event::SequenceStart(anchor_id, tag), mark))
+                Ok((
+                    Event::SequenceStart(anchor_id, tag),
+                    anchor_start.unwrap_or(mark),
+                ))
             }
             Token(_, TokenType::Scalar(..)) => {
                 self.pop_state();
                 if let Token(mark, TokenType::Scalar(style, v)) = self.fetch_token() {
-                    Ok((Event::Scalar(v, style, anchor_id, tag), mark))
+                    Ok((Event::Scalar(v, style, anchor_id, tag, anchor_start), mark))
                 } else {
                     unreachable!()
                 }
             }
             Token(mark, TokenType::FlowSequenceStart) => {
                 self.state = State::FlowSequenceFirstEntry;
-                Ok((Event::SequenceStart(anchor_id, tag), mark))
+                Ok((
+                    Event::SequenceStart(anchor_id, tag),
+                    anchor_start.unwrap_or(mark),
+                ))
             }
             Token(mark, TokenType::FlowMappingStart) => {
                 self.state = State::FlowMappingFirstKey;
-                Ok((Event::MappingStart(anchor_id, tag), mark))
+                Ok((
+                    Event::MappingStart(anchor_id, tag),
+                    anchor_start.unwrap_or(mark),
+                ))
             }
             Token(mark, TokenType::BlockSequenceStart) if block => {
                 self.state = State::BlockSequenceFirstEntry;
-                Ok((Event::SequenceStart(anchor_id, tag), mark))
+                Ok((
+                    Event::SequenceStart(anchor_id, tag),
+                    anchor_start.unwrap_or(mark),
+                ))
             }
             Token(mark, TokenType::BlockMappingStart) if block => {
                 self.state = State::BlockMappingFirstKey;
-                Ok((Event::MappingStart(anchor_id, tag), mark))
+                Ok((
+                    Event::MappingStart(anchor_id, tag),
+                    anchor_start.unwrap_or(mark),
+                ))
             }
             // ex 7.2, an empty scalar can follow a secondary tag
             Token(mark, _) if tag.is_some() || anchor_id > 0 => {
                 self.pop_state();
-                Ok((Event::empty_scalar_with_anchor(anchor_id, tag), mark))
+                Ok((
+                    Event::empty_scalar_with_anchor(anchor_id, tag, anchor_start),
+                    mark,
+                ))
             }
             Token(mark, _) => Err(ScanError::new(
                 mark,

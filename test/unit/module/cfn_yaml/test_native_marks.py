@@ -87,3 +87,26 @@ class TestNativeMarks(BaseTestCase):
                     "but found another document\n"
                     f'  in "<unicode string>", line {second[0]}, column {second[1]}',
                 )
+
+    def test_anchored_node_starts_at_anchor(self):
+        # PyYAML starts an anchored node, and every alias of it, at the anchor
+        for source, path, marks in (
+            ("a: &x\n  - k\n  - v\nb: *x\nc: *x\n", ("a",), (0, 3, 3, 0)),
+            ("a: &x\n  - k\n  - v\nb: *x\nc: *x\n", ("b",), (0, 3, 3, 0)),
+            ("a: &x\n  - k\n  - v\nb: *x\nc: *x\n", ("c",), (0, 3, 3, 0)),
+            ("a: &x [p, q]\nb: *x\n", ("a",), (0, 3, 0, 12)),
+            ("a: &m\n  k: v\nb: *m\n", ("a",), (0, 3, 2, 0)),
+            ("a: &m\n  k: v\nb: *m\n", ("b",), (0, 3, 2, 0)),
+            ("a: &m {k: v}\nb: *m\n", ("a",), (0, 3, 0, 12)),
+            ("a: &s v\nb: *s\nc: *s\n", ("a",), (0, 3, 0, 7)),
+            ("a: &s v\nb: *s\nc: *s\n", ("c",), (0, 3, 0, 7)),
+            ("a: &x !!str v\n", ("a",), (0, 3, 0, 13)),
+            ("&r\na: 1\n", (), (0, 0, 2, 0)),
+            ("&r\n- a\n- b\n", (), (0, 0, 3, 0)),
+            ("&r a\n", (), (0, 0, 0, 4)),
+        ):
+            with self.subTest(source=source, path=path):
+                node = loads(source)
+                for key in path:
+                    node = node[key]
+                self.assertEqual(_marks(node), marks)
