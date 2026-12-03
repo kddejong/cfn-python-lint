@@ -8,6 +8,7 @@ The expected values were read off PyYAML (0-based line and column).
 
 from test.testlib.testcase import BaseTestCase
 
+from cfnlint.decode import decode_str
 from cfnlint.decode.cfn_yaml import loads
 from cfnlint.decode.node import dict_node, list_node, str_node
 
@@ -64,3 +65,25 @@ class TestNativeMarks(BaseTestCase):
         self.assertIsInstance(key, str_node)
         self.assertEqual(_marks(key), (3, 2, 3, 5))
         self.assertIsInstance(result["a"]["Fn::Select"][1], dict_node)
+
+    def test_multiple_documents_are_rejected(self):
+        for source, first, second in (
+            ("a: 1\n---\nb: 2\n", (1, 1), (2, 1)),
+            ("---\na: 1\n---\n", (2, 1), (3, 1)),
+        ):
+            with self.subTest(source=source):
+                template, matches = decode_str(source)
+                self.assertIsNone(template)
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0].rule.id, "E0000")
+                self.assertEqual(
+                    (matches[0].linenumber, matches[0].columnnumber), (1, 1)
+                )
+                self.assertEqual(
+                    matches[0].message,
+                    "Template could not be parsed: expected a single document "
+                    "in the stream\n"
+                    f'  in "<unicode string>", line {first[0]}, column {first[1]}\n'
+                    "but found another document\n"
+                    f'  in "<unicode string>", line {second[0]}, column {second[1]}',
+                )

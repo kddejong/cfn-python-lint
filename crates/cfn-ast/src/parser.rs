@@ -11,6 +11,14 @@ pub enum ParseError {
         line: u32,
         column: u32,
     },
+    /// More than one document: PyYAML's composer rejected the stream, quoting
+    /// the first document's root and the start of the second.
+    #[error(
+        "expected a single document in the stream\n  in \"<unicode string>\", line {}, column {}\n\
+         but found another document\n  in \"<unicode string>\", line {}, column {}",
+        first.line + 1, first.column + 1, second.line + 1, second.column + 1
+    )]
+    MultipleDocuments { first: Position, second: Position },
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("empty document")]
@@ -310,6 +318,10 @@ struct CfnYamlLoader {
     expanded_nodes: usize,
     expansion_exceeded: bool,
     scalar_error: Option<(String, Position)>,
+    /// Root of the first document and start of the second, when there is one.
+    first_root: Option<Position>,
+    second_doc: Option<Position>,
+    documents: usize,
 }
 
 impl CfnYamlLoader {
@@ -325,6 +337,9 @@ impl CfnYamlLoader {
             expanded_nodes: 0,
             expansion_exceeded: false,
             scalar_error: None,
+            first_root: None,
+            second_doc: None,
+            documents: 0,
         }
     }
 
@@ -404,9 +419,18 @@ impl CfnYamlLoader {
 impl MarkedEventReceiver for CfnYamlLoader {
     fn on_event(&mut self, ev: Event, mark: Marker) {
         match ev {
-            Event::DocumentStart | Event::Nothing | Event::StreamStart | Event::StreamEnd => {}
+            Event::Nothing | Event::StreamStart | Event::StreamEnd => {}
+            Event::DocumentStart => {
+                self.documents += 1;
+                if self.documents == 2 {
+                    self.second_doc = Some(marker_to_pos(mark));
+                }
+            }
             Event::DocumentEnd => {
                 if let Some((node, _)) = self.doc_stack.pop() {
+                    if self.first_root.is_none() {
+                        self.first_root = Some(node.span().start);
+                    }
                     self.result = Some(node);
                 }
             }
@@ -674,6 +698,9 @@ pub fn parse_yaml_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse
             line: at.line,
             column: at.column,
         });
+    }
+    if let (Some(first), Some(second)) = (loader.first_root, loader.second_doc) {
+        return Err(ParseError::MultipleDocuments { first, second });
     }
     let node = loader.result.ok_or(ParseError::EmptyDocument)?;
     let aliases = loader
