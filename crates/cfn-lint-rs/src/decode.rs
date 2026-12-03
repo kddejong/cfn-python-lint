@@ -188,6 +188,16 @@ fn shorthand_args<'py>(
             let (vs, ve) = n.marks(span)?;
             return n.list_node.call1((items, vs, ve));
         }
+        // construct_getatt keeps a flow sequence a list_node, marked with the
+        // tagged node's span
+        if let AstNode::Array(a) = args {
+            let items = PyList::empty(py);
+            for v in &a.elements {
+                items.append(materialize(py, n, v)?)?;
+            }
+            let (vs, ve) = n.marks(span)?;
+            return n.list_node.call1((items, vs, ve));
+        }
     }
     match args {
         // construct_scalar -> plain str
