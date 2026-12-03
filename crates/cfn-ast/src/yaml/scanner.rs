@@ -1706,7 +1706,6 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         }
 
         let mut line_buffer = String::with_capacity(100);
-        let start_mark = self.mark;
         while self.mark.col == indent && !is_z(self.ch()) {
             if indent == 0 {
                 self.lookahead(4);

@@ -1,0 +1,39 @@
+"""
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+SPDX-License-Identifier: MIT-0
+
+Node types and marks the native decoder must keep from the PyYAML loader.
+The expected values were read off PyYAML (0-based line and column).
+"""
+
+from test.testlib.testcase import BaseTestCase
+
+from cfnlint.decode.cfn_yaml import loads
+from cfnlint.decode.node import str_node
+
+
+def _marks(node):
+    return (
+        node.start_mark.line,
+        node.start_mark.column,
+        node.end_mark.line,
+        node.end_mark.column,
+    )
+
+
+class TestNativeMarks(BaseTestCase):
+    def test_block_scalar_starts_at_indicator(self):
+        for source, start in (
+            ("a: >\n  text\n", (0, 3)),
+            ("a: |\n  text\n", (0, 3)),
+            ("a:\n  - |\n    x\n", None),
+        ):
+            with self.subTest(source=source):
+                value = loads(source)["a"]
+                if start is None:
+                    value = value[0]
+                    start = (1, 4)
+                self.assertIsInstance(value, str_node)
+                self.assertEqual(
+                    (value.start_mark.line, value.start_mark.column), start
+                )
