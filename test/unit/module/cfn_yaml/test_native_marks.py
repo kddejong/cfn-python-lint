@@ -9,7 +9,7 @@ The expected values were read off PyYAML (0-based line and column).
 from test.testlib.testcase import BaseTestCase
 
 from cfnlint.decode.cfn_yaml import loads
-from cfnlint.decode.node import list_node, str_node
+from cfnlint.decode.node import dict_node, list_node, str_node
 
 
 def _marks(node):
@@ -54,3 +54,13 @@ class TestNativeMarks(BaseTestCase):
                 args = loads(source)["a"]["Fn::GetAtt"]
                 self.assertIsInstance(args, list_node)
                 self.assertEqual(_marks(args), marks)
+
+    def test_tagged_mapping_argument_is_plain_dict(self):
+        # PyYAML builds a plain dict, with marked keys, for a tagged mapping
+        result = loads("a: !Select\n- a\n- !GetAZs\n  Ref: AWS::Region\n")
+        args = result["a"]["Fn::Select"][1]["Fn::GetAZs"]
+        self.assertIs(type(args), dict)
+        (key,) = args
+        self.assertIsInstance(key, str_node)
+        self.assertEqual(_marks(key), (3, 2, 3, 5))
+        self.assertIsInstance(result["a"]["Fn::Select"][1], dict_node)

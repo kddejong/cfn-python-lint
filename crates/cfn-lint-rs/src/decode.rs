@@ -220,6 +220,15 @@ fn shorthand_args<'py>(
             }
             Ok(d.into_any())
         }
+        // a single-key mapping is parsed as a long-form function, but the
+        // tagged mapping is still a plain dict with marked keys
+        AstNode::Function(f) if f.form == FunctionForm::LongForm => {
+            let d = PyDict::new(py);
+            let (ks, ke) = n.marks(f.key_span.unwrap_or(f.span))?;
+            let key = n.str_node.call1((f.name.as_str(), ks, ke))?;
+            d.set_item(key, materialize(py, n, &f.args)?)?;
+            Ok(d.into_any())
+        }
         other => materialize(py, n, other),
     }
 }
