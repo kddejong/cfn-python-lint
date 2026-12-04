@@ -10,7 +10,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Iterator, TypeGuard
 
 import cfnlint.accel
-from cfnlint.conditions._cnf import EncodedCNF, Not, Or, Symbol, decide
+from cfnlint.conditions._cnf import (
+    BooleanFalse,
+    BooleanTrue,
+    EncodedCNF,
+    Not,
+    Or,
+    Symbol,
+    decide,
+)
 from cfnlint.conditions._utils import add_equivalence, get_hash
 from cfnlint.context.conditions._condition import Condition
 from cfnlint.context.conditions._equals import Equal
@@ -142,7 +150,7 @@ def _add_at_most_one(cnf: EncodedCNF, ref_hash: str, symbols: list[Any]) -> None
 def _add_value_constraints(
     cnf: EncodedCNF,
     ref_hash: str,
-    members: list[tuple[Symbol, frozenset[str]]],
+    members: list[tuple[Symbol | BooleanTrue | BooleanFalse, frozenset[str]]],
     allowed: frozenset[str] | None,
 ) -> None:
     """Constrain the Fn::Equals that depend on one single-valued reference.
@@ -181,9 +189,9 @@ def _add_value_constraints(
     if allowed is not None:
         cnf.add_prop(Or(*variables.values()))
     for n, (equal_cnf, _) in enumerate(members):
-        own = [v for signature, v in variables.items() if n in signature]
-        if own != [equal_cnf]:
-            add_equivalence(cnf, equal_cnf, Or(*own))
+        true_vars = [v for signature, v in variables.items() if n in signature]
+        if true_vars != [equal_cnf]:
+            add_equivalence(cnf, equal_cnf, Or(*true_vars))
 
 
 @dataclass(frozen=True)
@@ -329,7 +337,9 @@ class Conditions:
         # the one a Ref resolves to.
         if not isinstance(mappings, dict):
             mappings = {}
-        equals_by_ref: dict[str, list[tuple[Symbol, frozenset[str]]]] = {}
+        equals_by_ref: dict[
+            str, list[tuple[Symbol | BooleanTrue | BooleanFalse, frozenset[str]]]
+        ] = {}
         for i in distinct_equals.values():
             for ref_hash, values in _true_values(i, mappings):
                 equals_by_ref.setdefault(ref_hash, []).append((i.cnf, values))
