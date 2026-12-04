@@ -37,6 +37,9 @@ repos:
     rev: "v1.11.1"
     hooks:
     - id: mypy
+      # pyproject.toml scopes mypy to src/cfnlint. tools/ holds standalone
+      # scripts whose modules share names (compare.py), which mypy rejects.
+      exclude: ^tools/
       additional_dependencies:
         - "types-PyYAML"
         - "types-regex"
