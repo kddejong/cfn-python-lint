@@ -589,9 +589,10 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         self.mark
     }
 
-    // Read and consume a line break (either `\r`, `\n` or `\r\n`).
+    // Read and consume a line break (`\r`, `\n`, `\r\n`, NEL, LS or PS).
     //
-    // A `\n` is pushed into `s`.
+    // A `\n` is pushed into `s`, except for LS and PS, which are kept as they are,
+    // as PyYAML does.
     //
     // # Panics (in debug)
     // If the next characters do not correspond to a line break.
@@ -605,7 +606,11 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         }
         self.skip_nl();
 
-        s.push('\n');
+        s.push(if matches!(c, '\u{2028}' | '\u{2029}') {
+            c
+        } else {
+            '\n'
+        });
     }
 
     /// Check whether the next characters correspond to an end of document.
@@ -862,7 +867,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
                     }
                 }
                 '\t' | ' ' => self.skip_blank(),
-                '\n' | '\r' => {
+                '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
                     self.lookahead(2);
                     self.skip_linebreak();
                     if self.flow_level == 0 {
@@ -893,7 +898,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
 
                     need_whitespace = false;
                 }
-                '\n' | '\r' => {
+                '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
                     self.lookahead(2);
                     self.skip_linebreak();
                     if self.flow_level == 0 {
@@ -1716,7 +1721,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
 
             // We are at the first content character of a content line.
             trailing_blank = is_blank(self.ch());
-            if !literal && !leading_break.is_empty() && !leading_blank && !trailing_blank {
+            if !literal && leading_break == "\n" && !leading_blank && !trailing_blank {
                 string.push_str(&trailing_breaks);
                 if trailing_breaks.is_empty() {
                     string.push(' ');
@@ -1998,7 +2003,12 @@ impl<T: Iterator<Item = char>> Scanner<T> {
                     trailing_breaks.clear();
                     leading_break.clear();
                 } else {
-                    if trailing_breaks.is_empty() {
+                    // a lone `\n` folds to a space; LS and PS are kept, as PyYAML does
+                    if leading_break != "\n" {
+                        string.push_str(&leading_break);
+                        string.push_str(&trailing_breaks);
+                        trailing_breaks.clear();
+                    } else if trailing_breaks.is_empty() {
                         string.push(' ');
                     } else {
                         string.push_str(&trailing_breaks);
@@ -2217,7 +2227,12 @@ impl<T: Iterator<Item = char>> Scanner<T> {
                         trailing_breaks.clear();
                         leading_break.clear();
                     } else {
-                        if trailing_breaks.is_empty() {
+                        // a lone `\n` folds to a space; LS and PS are kept, as PyYAML does
+                        if leading_break != "\n" {
+                            string.push_str(&leading_break);
+                            string.push_str(&trailing_breaks);
+                            trailing_breaks.clear();
+                        } else if trailing_breaks.is_empty() {
                             string.push(' ');
                         } else {
                             string.push_str(&trailing_breaks);

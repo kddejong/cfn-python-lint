@@ -6,10 +6,11 @@ pub(crate) fn is_z(c: char) -> bool {
     c == '\0'
 }
 
-/// Check whether the character is a line break (`\r` or `\n`).
+/// Check whether the character is a line break: `\r`, `\n`, NEL (U+0085), LS (U+2028)
+/// or PS (U+2029), the set PyYAML treats as breaks (YAML 1.1).
 #[inline]
 pub(crate) fn is_break(c: char) -> bool {
-    c == '\n' || c == '\r'
+    matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// Check whether the character is nil or a line break (`\0`, `\r`, `\n`).

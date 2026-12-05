@@ -2174,3 +2174,36 @@ mod character_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod line_break_tests {
+    use super::parse_yaml;
+
+    fn value(input: &str, key: &str) -> String {
+        let ast = parse_yaml(input).unwrap();
+        ast.get(key).and_then(|n| n.as_str()).unwrap().to_string()
+    }
+
+    #[test]
+    fn nel_folds_to_a_space_like_pyyaml() {
+        assert_eq!(value("a: 'x\u{85}  y'\n", "a"), "x y");
+        assert_eq!(value("a: x\u{85}  y\n", "a"), "x y");
+    }
+
+    #[test]
+    fn line_and_paragraph_separators_are_kept_like_pyyaml() {
+        for c in ['\u{2028}', '\u{2029}'] {
+            assert_eq!(value(&format!("a: \"x{c}  y\"\n"), "a"), format!("x{c}y"));
+            assert_eq!(value(&format!("a: x{c}  y\n"), "a"), format!("x{c}y"));
+        }
+    }
+
+    #[test]
+    fn a_separator_counts_as_a_line_for_marks() {
+        for c in ['\u{85}', '\u{2028}', '\u{2029}'] {
+            let ast = parse_yaml(&format!("a: 1{c}b: 2\n")).unwrap();
+            let entry = &ast.as_object().unwrap().entries[1];
+            assert_eq!(entry.key_span.start.line, 1, "{c:?}");
+        }
+    }
+}
