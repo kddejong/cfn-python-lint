@@ -69,6 +69,16 @@ def _decode(
         )
     except cfn_yaml.CfnParseError as err:
         matches = err.matches
+        # JSON allows raw C1 control characters (U+007F to U+009F) that the YAML
+        # reader refuses, and CloudFormation accepts them. It rejects U+FFFE and
+        # U+FFFF everywhere. Not valid JSON: keep the original error.
+        # shortcut: only the first bad character is checked.
+        if err.character is not None and err.character not in (0xFFFE, 0xFFFF):
+            try:
+                template = json_f(payload)
+                matches = []
+            except Exception:  # pylint: disable=W0703
+                pass
     except cfn_yaml.YamlParseError as err:
         if err.problem and _retry_as_json(err.problem):
             try:

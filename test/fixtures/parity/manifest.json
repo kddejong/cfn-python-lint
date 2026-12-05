@@ -1,6 +1,6 @@
 {
- "cfn_lint_sha": "b6410186e558ccc6cb185ee6c86612f631e80a81",
- "command": "tools/parity/regen.sh b6410186e558ccc6cb185ee6c86612f631e80a81",
+ "cfn_lint_sha": "f88800d4bbc17b2449258168dddd47ad753f581e",
+ "command": "tools/parity/regen.sh f88800d4bbc17b2449258168dddd47ad753f581e",
  "condition_regions": [
   "us-east-1",
   "cn-north-1"
@@ -244,6 +244,12 @@
   "test/fixtures/templates/override_spec/exclude.json",
   "test/fixtures/templates/override_spec/include.json",
   "test/fixtures/templates/override_spec/required.json",
+  "test/fixtures/templates/parity/control_char_json_u0080.json",
+  "test/fixtures/templates/parity/control_char_json_u009f.json",
+  "test/fixtures/templates/parity/control_char_json_ufffe.json",
+  "test/fixtures/templates/parity/control_char_yaml_u007f.yaml",
+  "test/fixtures/templates/parity/control_char_yaml_u0080.yaml",
+  "test/fixtures/templates/parity/control_char_yaml_ufffe.yaml",
   "test/fixtures/templates/public/lambda-poller.json",
   "test/fixtures/templates/public/lambda-poller.yaml",
   "test/fixtures/templates/public/rds-cluster.yaml",
@@ -267,9 +273,9 @@
  ],
  "counts": {
   "condition_queries": 4728,
-  "decode_errors": 8,
-  "findings": 1519,
-  "templates": 258
+  "decode_errors": 11,
+  "findings": 1525,
+  "templates": 264
  },
  "include_checks": [
   "I"
@@ -281,13 +287,13 @@
  ],
  "sha256": {
   "conditions.jsonl.gz": "701b8522a4222d4e157bc1d4b4a0c2f85e956229b922ec15e5a500e7c0e559b8",
-  "decode.jsonl.gz": "8c038ccbe0212271084ea131d5bd0b5d025f57a8bc2d0460587c4586df1d1575",
-  "findings.jsonl.gz": "4b4a413a06a581a74e6aad6fe3eee65f2433f9fbc9807026349c886fabded3ce"
+  "decode.jsonl.gz": "c52d1dc9b6ad28d5227f925abc0e7897fc29a61e8673ff7c4bd3d60ff661584b",
+  "findings.jsonl.gz": "8df52e6da3e406e7491b92c5166c6543fd68832d3d499343876b99bd63fb2601"
  },
  "sizes": {
   "conditions.jsonl.gz": 29212,
-  "decode.jsonl.gz": 562485,
-  "findings.jsonl.gz": 52816
+  "decode.jsonl.gz": 562883,
+  "findings.jsonl.gz": 53124
  },
  "sympy": "1.14.0",
  "tree_dirty": false
