@@ -301,6 +301,13 @@ create_exception!(
 
 create_exception!(
     _cfn_lint_rs,
+    InvalidCharacterError,
+    PyValueError,
+    "A character YAML does not allow, as (message, code point)."
+);
+
+create_exception!(
+    _cfn_lint_rs,
     TemplateTooLargeError,
     PyValueError,
     "A template too large to resolve, as (message,). Carries no position."
@@ -323,6 +330,9 @@ fn parse_err(e: parser::ParseError) -> PyErr {
             line,
             column,
         } => YamlParseError::new_err((problem, line, column)),
+        e @ parser::ParseError::InvalidCharacter { character, .. } => {
+            InvalidCharacterError::new_err((format!("{e}"), character))
+        }
         e @ parser::ParseError::AliasExpansionTooLarge(_) => {
             TemplateTooLargeError::new_err(format!("{e}"))
         }
@@ -483,6 +493,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_duplicates, m)?)?;
     m.add("MAX_EXPANDED_NODES", parser::MAX_EXPANDED_NODES)?;
     m.add("YamlParseError", m.py().get_type::<YamlParseError>())?;
+    m.add(
+        "InvalidCharacterError",
+        m.py().get_type::<InvalidCharacterError>(),
+    )?;
     m.add("MappingKeyError", m.py().get_type::<MappingKeyError>())?;
     m.add(
         "TemplateTooLargeError",

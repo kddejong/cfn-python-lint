@@ -19,6 +19,12 @@ pub enum ParseError {
         first.line + 1, first.column + 1, second.line + 1, second.column + 1
     )]
     MultipleDocuments { first: Position, second: Position },
+    /// A character PyYAML's reader refuses, before any scanning.
+    #[error(
+        "unacceptable character #x{character:04x}: control characters are not allowed\n  \
+         in \"<unicode string>\", position {position}"
+    )]
+    InvalidCharacter { character: u32, position: usize },
     #[error("JSON parse error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("empty document")]
@@ -682,8 +688,27 @@ fn problem_of(info: &str) -> &str {
         .map_or(info, |(_context, problem)| problem)
 }
 
+/// The first character PyYAML's reader refuses: anything outside TAB, LF, CR,
+/// U+0020-U+007E, U+0085, U+00A0-U+D7FF and U+E000-U+FFFD (astral is fine).
+/// Position is a character index, as PyYAML reports it. JSON is not checked
+/// here: it allows U+007F-U+009F raw and takes a separate path.
+fn check_yaml_characters(input: &str) -> Result<(), ParseError> {
+    let ok = |c: char| {
+        matches!(c, '\t' | '\n' | '\r' | ' '..='~' | '\u{85}' | '\u{A0}'..='\u{D7FF}')
+            || matches!(c, '\u{E000}'..='\u{FFFD}' | '\u{10000}'..)
+    };
+    match input.find(|c: char| !ok(c)) {
+        None => Ok(()),
+        Some(at) => Err(ParseError::InvalidCharacter {
+            character: input[at..].chars().next().map_or(0, u32::from),
+            position: input[..at].chars().count(),
+        }),
+    }
+}
+
 /// Parse YAML text, also reporting every alias used in the source.
 pub fn parse_yaml_with_aliases(input: &str) -> Result<(AstNode, Vec<YamlAliasUse>), ParseError> {
+    check_yaml_characters(input)?;
     let mut loader = CfnYamlLoader::new();
     let mut parser = Parser::new(input.chars());
     parser
@@ -2109,5 +2134,43 @@ mod problem_tests {
             problem_of("invalid trailing content after double-quoted scalar"),
             "invalid trailing content after double-quoted scalar"
         );
+    }
+}
+
+#[cfg(test)]
+mod character_tests {
+    use super::{parse_yaml, ParseError};
+
+    fn bad(input: &str) -> Option<(u32, usize)> {
+        match parse_yaml(input) {
+            Err(ParseError::InvalidCharacter {
+                character,
+                position,
+            }) => Some((character, position)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn characters_pyyaml_rejects_are_rejected() {
+        for c in [
+            '\0', '\u{1}', '\u{7f}', '\u{80}', '\u{9f}', '\u{fffe}', '\u{ffff}',
+        ] {
+            assert_eq!(bad(&format!("a: 'é{c}'")), Some((u32::from(c), 5)), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn characters_pyyaml_accepts_are_accepted() {
+        for c in [
+            '\t',
+            '\u{85}',
+            '\u{a0}',
+            '\u{feff}',
+            '\u{fffd}',
+            '\u{1f600}',
+        ] {
+            assert_eq!(bad(&format!("a: 'x{c}'")), None, "{c:?}");
+        }
     }
 }

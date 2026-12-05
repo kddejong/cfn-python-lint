@@ -39,7 +39,7 @@ class CfnParseError(Exception):
     Error thrown when the template contains Cfn Error
     """
 
-    def __init__(self, filename, errors):
+    def __init__(self, filename, errors, character: int | None = None):
         if isinstance(errors, Match):
             errors = [errors]
 
@@ -47,6 +47,9 @@ class CfnParseError(Exception):
 
         self.filename = filename
         self.matches = errors
+        # code point of a character YAML does not allow: decode.py retries
+        # the source as JSON, which allows U+007F to U+009F
+        self.character = character
 
 
 class YamlParseError(Exception):
@@ -116,6 +119,21 @@ def loads(yaml_string, fname=None) -> Any:
         # let decode.py mark it, and decide whether to retry the source as JSON
         problem, line, column = err.args
         raise YamlParseError(problem, line, column) from err
+    except _cfn_lint_rs.InvalidCharacterError as err:
+        message, character = err.args
+        raise CfnParseError(
+            fname,
+            [
+                build_match(
+                    filename=fname,
+                    message=f"Template could not be parsed: {message}",
+                    line_number=0,
+                    column_number=0,
+                    key="",
+                )
+            ],
+            character,
+        ) from err
     except _cfn_lint_rs.TemplateTooLargeError as err:
         raise CfnParseError(
             fname,
