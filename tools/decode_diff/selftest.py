@@ -154,6 +154,20 @@ def main() -> int:
         if not ok or (hit and expect_hit and "-v" in sys.argv):
             for line in d[:3]:
                 print(f"           {line}")
+    # the root node's path is "": a diff line about it must still name "" so
+    # the impossible-mark classifier can see it
+    from run_diff import _line_path
+
+    root = diff(
+        [("", "dict_node", "d", "1:0", "16:2")], [("", "dict_node", "d", "0:0", "16:1")]
+    )
+    for line in root:
+        ok = (
+            _line_path(line) == ""
+            and _line_path("END      /a/b  '1:1' -> '1:2'") == "/a/b"
+        )
+        failures += not ok
+        print(f"  [{'PASS' if ok else 'FAIL'}] root path parsed from diff line")
     print(f"\n{len(CASES) - failures}/{len(CASES)} cases behaved correctly")
     return 1 if failures else 0
 

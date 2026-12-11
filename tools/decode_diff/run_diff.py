@@ -98,8 +98,13 @@ def impossible_marks(records: list[tuple], text: str) -> set[str]:
 
 
 def _line_path(line: str) -> str:
-    parts = line.split()
-    return parts[1] if len(parts) > 1 else ""
+    """The template path a diff line names.
+
+    diff() pads the kind to 8 columns plus a space, then writes the path, then
+    two spaces. The root path is the empty string, so splitting on whitespace
+    would read the first position as the path and miss the root node.
+    """
+    return line[9:].split("  ", 1)[0]
 
 
 INTENTIONAL = (
