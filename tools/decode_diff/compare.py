@@ -92,11 +92,14 @@ def diff(a: list[tuple], b: list[tuple], limit: int = 25) -> list[str]:
 
 def load(path: str) -> Any:
     """Decode a template the way cfn-lint does."""
-    from cfnlint.decode import cfn_json, cfn_yaml
+    from cfnlint.decode import cfn_json
 
     if path.endswith(".json"):
         return cfn_json.load(path)
-    return cfn_yaml.load(path)
+    # cfn_yaml is native now, so the oracle is the frozen PyYAML loader
+    import pyyaml_loader
+
+    return pyyaml_loader.load(path)
 
 
 def record(path: str) -> list[list]:
