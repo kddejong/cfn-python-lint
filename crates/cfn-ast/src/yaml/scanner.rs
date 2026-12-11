@@ -196,6 +196,10 @@ pub enum TokenType {
     FlowMappingStart,
     /// End of an inline mapping.
     FlowMappingEnd,
+    /// End of a mapping written without braces inside a flow sequence
+    /// (`[ a: b ]`). There is no closing character, so the token marks where
+    /// the next token starts.
+    ImplicitFlowMappingEnd,
     /// An entry in a block sequence (c.f.: [`TokenType::BlockSequenceStart`]).
     BlockEntry,
     /// An entry in a flow sequence (c.f.: [`TokenType::FlowSequenceStart`]).
@@ -215,8 +219,10 @@ pub enum TokenType {
         /// The suffix of the tag.
         String,
     ),
-    /// A regular YAML scalar.
-    Scalar(TScalarStyle, String),
+    /// A regular YAML scalar, and the position where its scan stopped. For a
+    /// quoted scalar that is just past the closing quote; the other styles
+    /// stop at their next token, so only a quoted scalar's end is a node end.
+    Scalar(TScalarStyle, String, Marker),
 }
 
 /// A scanner token.
@@ -1700,7 +1706,10 @@ impl<T: Iterator<Item = char>> Scanner<T> {
                 // Otherwise, the newline after chomping is ignored.
                 Chomping::Keep => trailing_breaks,
             };
-            return Ok(Token(start_mark, TokenType::Scalar(style, contents)));
+            return Ok(Token(
+                start_mark,
+                TokenType::Scalar(style, contents, self.mark),
+            ));
         }
 
         if self.mark.col < indent && (self.mark.col as isize) > self.indent {
@@ -1765,7 +1774,10 @@ impl<T: Iterator<Item = char>> Scanner<T> {
             string.push_str(&trailing_breaks);
         }
 
-        Ok(Token(start_mark, TokenType::Scalar(style, string)))
+        Ok(Token(
+            start_mark,
+            TokenType::Scalar(style, string, self.mark),
+        ))
     }
 
     /// Retrieve the contents of the line, parsing it as a block scalar.
@@ -2024,6 +2036,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
 
         // Eat the right quote.
         self.skip_non_blank();
+        let quote_end = self.mark;
         // Ensure there is no invalid trailing content.
         self.skip_ws_to_eol(SkipTabs::Yes)?;
         match self.ch() {
@@ -2049,7 +2062,10 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         } else {
             TScalarStyle::DoubleQuoted
         };
-        Ok(Token(start_mark, TokenType::Scalar(style, string)))
+        Ok(Token(
+            start_mark,
+            TokenType::Scalar(style, string, quote_end),
+        ))
     }
 
     /// Consume successive non-whitespace characters from a flow scalar.
@@ -2315,7 +2331,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
 
         Ok(Token(
             start_mark,
-            TokenType::Scalar(TScalarStyle::Plain, string),
+            TokenType::Scalar(TScalarStyle::Plain, string, self.mark),
         ))
     }
 
@@ -2593,7 +2609,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
             self.implicit_flow_mapping = false;
             self.flow_mapping_started = false;
             self.tokens
-                .push_back(Token(mark, TokenType::FlowMappingEnd));
+                .push_back(Token(mark, TokenType::ImplicitFlowMappingEnd));
         }
     }
 }

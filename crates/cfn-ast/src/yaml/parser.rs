@@ -59,7 +59,14 @@ pub enum Event {
     ),
     /// Value, style, anchor id, tag, and where the anchor was written (a node
     /// starts at its anchor, which comes before the value)
-    Scalar(String, TScalarStyle, usize, Option<Tag>, Option<Marker>),
+    Scalar(
+        String,
+        TScalarStyle,
+        usize,
+        Option<Tag>,
+        Option<Marker>,
+        Option<Marker>,
+    ),
     /// The start of a YAML sequence (array).
     SequenceStart(
         /// The anchor ID of the start of the sequence.
@@ -97,12 +104,12 @@ impl Event {
     /// Create an empty scalar.
     fn empty_scalar() -> Event {
         // a null scalar
-        Event::Scalar(String::new(), TScalarStyle::Plain, 0, None, None)
+        Event::Scalar(String::new(), TScalarStyle::Plain, 0, None, None, None)
     }
 
     /// Create an empty scalar with the given anchor.
     fn empty_scalar_with_anchor(anchor: usize, tag: Option<Tag>, start: Option<Marker>) -> Event {
-        Event::Scalar(String::new(), TScalarStyle::Plain, anchor, tag, start)
+        Event::Scalar(String::new(), TScalarStyle::Plain, anchor, tag, start, None)
     }
 }
 
@@ -748,8 +755,17 @@ impl<T: Iterator<Item = char>> Parser<T> {
             }
             Token(_, TokenType::Scalar(..)) => {
                 self.pop_state();
-                if let Token(mark, TokenType::Scalar(style, v)) = self.fetch_token() {
-                    Ok((Event::Scalar(v, style, anchor_id, tag, anchor_start), mark))
+                if let Token(mark, TokenType::Scalar(style, v, end)) = self.fetch_token() {
+                    // only a quoted scalar's end is where the node ends
+                    let end = matches!(
+                        style,
+                        TScalarStyle::SingleQuoted | TScalarStyle::DoubleQuoted
+                    )
+                    .then_some(end);
+                    Ok((
+                        Event::Scalar(v, style, anchor_id, tag, anchor_start, end),
+                        mark,
+                    ))
                 } else {
                     unreachable!()
                 }
@@ -865,7 +881,7 @@ impl<T: Iterator<Item = char>> Parser<T> {
         }
         let marker: Marker = {
             match *self.peek_token()? {
-                Token(mark, TokenType::FlowMappingEnd) => mark,
+                Token(mark, TokenType::FlowMappingEnd | TokenType::ImplicitFlowMappingEnd) => mark,
                 Token(mark, _) => {
                     if !first {
                         match *self.peek_token()? {
@@ -882,7 +898,10 @@ impl<T: Iterator<Item = char>> Parser<T> {
                             self.skip();
                             if let Token(
                                 mark,
-                                TokenType::Value | TokenType::FlowEntry | TokenType::FlowMappingEnd,
+                                TokenType::Value
+                                | TokenType::FlowEntry
+                                | TokenType::FlowMappingEnd
+                                | TokenType::ImplicitFlowMappingEnd,
                             ) = *self.peek_token()?
                             {
                                 self.state = State::FlowMappingValue;
@@ -895,7 +914,8 @@ impl<T: Iterator<Item = char>> Parser<T> {
                             self.state = State::FlowMappingValue;
                             return Ok((Event::empty_scalar(), marker));
                         }
-                        Token(_, TokenType::FlowMappingEnd) => (),
+                        Token(_, TokenType::FlowMappingEnd | TokenType::ImplicitFlowMappingEnd) => {
+                        }
                         _ => {
                             self.push_state(State::FlowMappingEmptyValue);
                             return self.parse_node(false, false);
@@ -907,9 +927,16 @@ impl<T: Iterator<Item = char>> Parser<T> {
             }
         };
 
+        // a closing brace ends past itself; an implicit mapping ends where
+        // the next token starts
+        let end = if matches!(self.peek_token()?.1, TokenType::ImplicitFlowMappingEnd) {
+            marker
+        } else {
+            marker.after()
+        };
         self.pop_state();
         self.skip();
-        Ok((Event::MappingEnd, marker.after()))
+        Ok((Event::MappingEnd, end))
     }
 
     fn flow_mapping_value(&mut self, empty: bool) -> ParseResult {
@@ -923,7 +950,9 @@ impl<T: Iterator<Item = char>> Parser<T> {
                 Token(marker, TokenType::Value) => {
                     self.skip();
                     match self.peek_token()?.1 {
-                        TokenType::FlowEntry | TokenType::FlowMappingEnd => {}
+                        TokenType::FlowEntry
+                        | TokenType::FlowMappingEnd
+                        | TokenType::ImplicitFlowMappingEnd => {}
                         _ => {
                             self.push_state(State::FlowMappingKey);
                             return self.parse_node(false, false);

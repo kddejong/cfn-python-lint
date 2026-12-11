@@ -568,13 +568,8 @@ impl MarkedEventReceiver for CfnYamlLoader {
                 self.register_anchor(anchor_id, &node);
                 self.insert_node(node);
             }
-            Event::Scalar(value, style, anchor_id, tag, anchor_start) => {
+            Event::Scalar(value, style, anchor_id, tag, anchor_start, quote_end) => {
                 let start = marker_to_pos(mark);
-                // value excludes the quotes; PyYAML's end_mark sits past them
-                let delims = match style {
-                    TScalarStyle::SingleQuoted | TScalarStyle::DoubleQuoted => 2,
-                    _ => 0,
-                };
                 let span = Span {
                     // a tagged scalar starts at its tag, as PyYAML marks it
                     start: marker_to_pos(tag_mark(
@@ -582,10 +577,14 @@ impl MarkedEventReceiver for CfnYamlLoader {
                         tag.is_some(),
                         anchor_start.unwrap_or(mark),
                     )),
-                    end: Position {
+                    // A quoted scalar ends past its closing quote, which the
+                    // decoded value cannot say: escapes shorten it and
+                    // multi-byte characters lengthen it. The other styles
+                    // keep the length of their text.
+                    end: quote_end.map(marker_to_pos).unwrap_or(Position {
                         line: start.line,
-                        column: start.column + value.len() as u32 + delims,
-                    },
+                        column: start.column + value.chars().count() as u32,
+                    }),
                 };
 
                 // Check for tag-based function
@@ -1589,6 +1588,31 @@ mod tests {
         let func = value.as_function().unwrap();
         assert_eq!(func.name, "Ref");
         assert_eq!(func.args.as_str(), Some("MyParam"));
+    }
+
+    #[test]
+    fn test_quoted_scalar_ends_past_its_closing_quote() {
+        // the decoded value is shorter than the source for the escapes, and
+        // longer in bytes for the multi-byte character
+        let template = "a: \"x\\n\\\"y\"\nb: 'é'\n";
+        let node = parse_yaml(template).unwrap();
+        // a: "x\n\"y"   the value starts at column 3 and spans 8 characters
+        let a = node.get("a").unwrap().span();
+        assert_eq!((a.start.column, a.end.column), (3, 11));
+        // b: 'é'
+        let b = node.get("b").unwrap().span();
+        assert_eq!((b.start.column, b.end.column), (3, 6));
+    }
+
+    #[test]
+    fn test_flow_single_pair_mapping_ends_at_the_next_token() {
+        let template = "a: [ x, k: v , z ]\n";
+        let node = parse_yaml(template).unwrap();
+        let seq = node.get("a").unwrap().as_array().unwrap();
+        // "k: v" sits at columns 8 to 12; the single-pair mapping ends where
+        // the comma starts, past the space after "v"
+        let pair = seq.elements[1].span();
+        assert_eq!((pair.start.column, pair.end.column), (8, 13));
     }
 
     #[test]
