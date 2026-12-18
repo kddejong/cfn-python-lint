@@ -443,9 +443,9 @@ class Conditions:
                 # Ref value with no entry fails the lookup, so this
                 # Fn::Equals can never be true.
                 if via_map and not values:
-                    clause = Not(var)
-                    if not isinstance(clause, BooleanTrue):
-                        cnf.add_prop(clause)
+                    never = Not(var)
+                    if not isinstance(never, BooleanTrue):
+                        cnf.add_prop(never)
             for (var_a, values_a, map_a), (
                 var_b,
                 values_b,
