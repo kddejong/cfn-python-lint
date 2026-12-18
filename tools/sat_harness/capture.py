@@ -27,7 +27,7 @@ import cfnlint.conditions.conditions as cond_mod
 
 warnings.filterwarnings("ignore")
 
-_real_satisfiable = cond_mod.satisfiable
+_real_satisfiable = cond_mod.satisfiable  # type: ignore[attr-defined]
 
 # digest -> record, so identical formulas collapse
 _corpus: dict[str, dict] = {}
@@ -73,7 +73,7 @@ def main() -> int:
     ap.add_argument("--glob", default="test/fixtures/templates/**/*.yaml")
     args = ap.parse_args()
 
-    cond_mod.satisfiable = _recording_satisfiable
+    cond_mod.satisfiable = _recording_satisfiable  # type: ignore[attr-defined]
 
     files = sorted(glob.glob(args.glob, recursive=True))
     files = [f for f in files if "limit_size" not in f]
