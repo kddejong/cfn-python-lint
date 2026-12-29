@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import tempfile
-import unittest
 from test.testlib.testcase import BaseTestCase
 from unittest.mock import patch
 
@@ -193,10 +192,6 @@ class TestDecodeRawControlCharacters(BaseTestCase):
                 self.assertEqual(matches[0].rule.id, "E0000")
 
 
-@unittest.skipIf(
-    cfnlint.decode.cfn_yaml.FastLoader is yaml.SafeLoader,
-    "the pure Python YAML scanner accepts surrogate escapes",
-)
 class TestDecodeSurrogateEscapes(BaseTestCase):
     """JSON writes characters above U+FFFF as a pair of \\uXXXX escapes"""
 
