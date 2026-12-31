@@ -65,5 +65,7 @@ Outputs:
 
 # Handling conditions
 
-## SymPy
-[SymPy](https://docs.sympy.org/) is a python package that allows you to build formulas and calculate if a scenario is a legitimate scenario. For instance cfn-lint will build a solver for conditions `IsProduction` and `IsDevelopment` that will calculate the following possibilites `True`/`False`, `False`/`True`, or `False`/`False`. To build a solver cfn-lint will build formulas accordingly `Fn::And` is converted to `And`, `Fn::Or` is converted to `Or`, and `Fn::Not` is converted to `Not`. It will understand `Fn::Equals` that use the same parameter and create a `Not(And(...))` formula that will make sure that the equals in the `And` are no never `True` together.
+## Condition solver
+cfn-lint decides which condition scenarios are possible with a small SAT solver in its native extension. For instance, for conditions `IsProduction` and `IsDevelopment` it works out that the possible scenarios are `True`/`False`, `False`/`True`, or `False`/`False`. To do that, cfn-lint turns each condition into a boolean formula: `Fn::And` becomes `And`, `Fn::Or` becomes `Or`, and `Fn::Not` becomes `Not`. It also understands `Fn::Equals` that compare the same parameter, and adds a `Not(And(...))` formula so that two of those equals are never `True` together.
+
+The formulas are built in Python (`cfnlint.conditions._cnf`) and converted to conjunctive normal form (CNF). The native solver then checks whether a scenario is satisfiable.
